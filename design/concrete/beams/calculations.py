@@ -286,6 +286,8 @@ def _beam_calc_member(
                 ["Concrete shear taken as zero, right", top.get("Vc_zero_right") in (True, "True", 1)],
                 ["Moment strength ratio check (NSCP 418.6.3.2; ACI 18.6.3.2)", top.get("SMRF_Flexure_Ratio_Check")],
                 ["Steel ratio check (NSCP 418.6.3.1; ACI 18.6.3.1)", top.get("SMRF_Rho_Check")],
+                ["Beam width check (NSCP 418.6.2.1(b); ACI 18.6.2.1(b))",
+                 top.get("SMRF_Width_Check", "N/A")],
             ],
             "lr",
         ))

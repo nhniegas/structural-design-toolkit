@@ -1,12 +1,13 @@
 """The look of the PDF calculation reports, shared by every command that writes one.
 
-A report has, on every page, a header with the program's mark, the title, the
-design code, what it was made from and the page number over a blue rule, and
-a footer with the version and the file. The look is that of ETABS and of the
-program's windows (since v0.18.1): text and equations in one sans typeface in
-near-black, the blue of ETABS for the mark and the rules; section titles sit on a grey band,
-tables have a grey head and light rules, and a result is a ratio with a PASS or
-FAIL tag.
+A report has, on every page, a header with the ECCRUZ Corporation logo
+(``assets/ecc_logo.png``), the title, the design code, what it was made from and
+the page number over a gold rule, and a footer with the version and the file.
+Since v0.21.0 the colours are those of the company logo: text and equations in
+one sans typeface in near-black, the dark gold of the logo's lettering for the
+marks and section titles, its gold for the rules; section titles sit on a light
+cream band, tables have a cream head and light rules, and a result is a ratio
+with a PASS or FAIL tag. Without the logo file the header shows a gold ECC mark.
 
 ``new_document`` gives a PyLaTeX document set up this way; ``title_block``,
 ``tag`` and ``ratio`` give its pieces. A missing LaTeX package never stops a
@@ -17,17 +18,22 @@ report is written plainer. "Page x of y" needs no package.
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime
 
-# The blue of ETABS, as the windows and the icon (tools/make_icon.py), and the greys of a page.
-INK, ACCENT = "1A1A1A", "1F4E9A"
-SOFT, LINE, BAND = "6B7280", "D5D8DE", "F3F4F6"
+# The colours of the ECCRUZ logo (assets/ecc_logo.png, from the company stamp): the
+# dark gold of its lettering for marks and titles, its gold for the rules, and a
+# cream band; near-black text and warm greys for the page.
+INK, ACCENT, GOLD = "1A1A1A", "776313", "AD9F33"
+SOFT, LINE, BAND = "6B6656", "DDD6B8", "F7F3E3"
 PASS_TEXT, PASS_FILL = "1E7A34", "E4F4E7"
 FAIL_TEXT, FAIL_FILL = "B3261E", "FBE6E4"
 WARN_TEXT, WARN_FILL = "9A5B00", "FFF1D6"
 
-MARGINS = {"a4paper": True, "left": "18mm", "right": "18mm", "top": "30mm", "bottom": "22mm",
-           "headheight": "17mm", "headsep": "7mm", "footskip": "11mm"}
+MARGINS = {"a4paper": True, "left": "18mm", "right": "18mm", "top": "32mm", "bottom": "22mm",
+           "headheight": "19mm", "headsep": "6mm", "footskip": "11mm"}
+LOGO_HEIGHT_MM = 9.0
+COMPANY = "ECCRUZ Corporation"
 PASSING = ("PASS", "OK", "PASSED", "ADEQUATE")
 FAILING = ("FAIL", "NOT OK", "NG", "OVERSTRESSED", "INADEQUATE")
 
@@ -43,6 +49,19 @@ def escape(text) -> str:
         else:
             out = out.replace(old, new)
     return out.replace("\x00", r"\textbackslash{}")
+
+
+def logo_path() -> str:
+    """The company logo, in the source tree or in the packaged program."""
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "assets", "ecc_logo.png")
+
+
+def _latex_path(path: str) -> str:
+    """A file path LaTeX reads in any folder: forward slashes, and the name quoted so
+    the spaces of a Windows user folder are kept."""
+    return '"' + path.replace("\\", "/") + '"'
 
 
 def program_version() -> str:
@@ -61,8 +80,10 @@ def preamble(title: str, code: str = "", source: str = "", command: str = "",
     date = date or datetime.today().strftime("%d %B %Y").lstrip("0")
     version = program_version()
     left_foot = r"\ \ $\cdot$\ \ ".join(escape(part) for part in (
-        f"Structural Design Toolkit {version}".strip(), command, file_name) if part)
+        COMPANY, f"Structural Design Toolkit {version}".strip(), command, file_name) if part)
     right_head = r"\ \ $\cdot$\ \ ".join(escape(part) for part in (source, date) if part)
+    logo = _latex_path(logo_path())
+    logo_height = f"{LOGO_HEIGHT_MM:g}mm"
     return r"""
 \usepackage[T1]{fontenc}
 \IfFileExists{tgheros.sty}{\usepackage{tgheros}}{\usepackage{helvet}}
@@ -74,7 +95,7 @@ def preamble(title: str, code: str = "", source: str = "", command: str = "",
   \providecommand{\arrayrulecolor}[1]{}}
 \definecolor{sdtink}{HTML}{""" + INK + r"""}\definecolor{sdtaccent}{HTML}{""" + ACCENT + r"""}
 \definecolor{sdtsoft}{HTML}{""" + SOFT + r"""}\definecolor{sdtline}{HTML}{""" + LINE + r"""}
-\definecolor{sdtband}{HTML}{""" + BAND + r"""}
+\definecolor{sdtband}{HTML}{""" + BAND + r"""}\definecolor{sdtgold}{HTML}{""" + GOLD + r"""}
 \definecolor{sdtokfg}{HTML}{""" + PASS_TEXT + r"""}\definecolor{sdtokbg}{HTML}{""" + PASS_FILL + r"""}
 \definecolor{sdtnofg}{HTML}{""" + FAIL_TEXT + r"""}\definecolor{sdtnobg}{HTML}{""" + FAIL_FILL + r"""}
 \definecolor{sdtwarnfg}{HTML}{""" + WARN_TEXT + r"""}\definecolor{sdtwarnbg}{HTML}{""" + WARN_FILL + r"""}
@@ -83,7 +104,9 @@ def preamble(title: str, code: str = "", source: str = "", command: str = "",
 \renewcommand{\arraystretch}{1.2}
 \setlength{\arrayrulewidth}{0.4pt}
 \arrayrulecolor{sdtline}
-\newcommand{\sdtmark}{\colorbox{sdtaccent}{\textcolor{white}{\bfseries\small\,SDT\,}}}
+\newcommand{\sdtmark}{\colorbox{sdtaccent}{\textcolor{white}{\bfseries\small\,ECC\,}}}
+% the company logo, or the gold mark when its file is not there
+\newcommand{\sdtlogo}{\IfFileExists{""" + logo + r"""}{\includegraphics[height=""" + logo_height + r"""]{""" + logo + r"""}}{\sdtmark}}
 \newcommand{\sdtpass}[1]{\colorbox{sdtokbg}{\textcolor{sdtokfg}{\bfseries\scriptsize\strut\ #1\ }}}
 \newcommand{\sdtfail}[1]{\colorbox{sdtnobg}{\textcolor{sdtnofg}{\bfseries\scriptsize\strut\ #1\ }}}
 \newcommand{\sdtwarn}[1]{\colorbox{sdtwarnbg}{\textcolor{sdtwarnfg}{\bfseries\scriptsize\strut\ #1\ }}}
@@ -120,9 +143,11 @@ def preamble(title: str, code: str = "", source: str = "", command: str = "",
 \IfFileExists{fancyhdr.sty}{\usepackage{fancyhdr}\pagestyle{fancy}\fancyhf{}%
   \renewcommand{\headrulewidth}{0pt}\renewcommand{\footrulewidth}{0pt}%
   \fancyhead[C]{\parbox{\textwidth}{%
-    \sdtmark\ \ {\bfseries """ + escape(title) + r"""}\hfill{\small Page \sdtpages}\\[0.6mm]
-    {\footnotesize\sdtsoft{""" + escape(code) + r"""}}\hfill{\footnotesize\sdtsoft{""" + right_head + r"""}}\\[0.8mm]
-    {\color{sdtaccent}\rule{\textwidth}{1.1pt}}}}%
+    \raisebox{-0.5\height}{\sdtlogo}\hfill
+    \parbox[c]{0.56\textwidth}{\raggedleft{\bfseries\textcolor{sdtaccent}{""" + escape(title) + r"""}}\\[0.5mm]
+    {\footnotesize\sdtsoft{""" + escape(code) + r"""}}\\[0.3mm]
+    {\footnotesize\sdtsoft{""" + right_head + r"""}\ \ {\small Page \sdtpages}}}\\[1.2mm]
+    {\color{sdtgold}\rule{\textwidth}{1.1pt}}}}%
   \fancyfoot[C]{\parbox{\textwidth}{{\color{sdtline}\rule{\textwidth}{0.4pt}}\\[0.6mm]
     {\scriptsize\sdtsoft{""" + left_foot + r"""}}\hfill
     {\scriptsize\sdtsoft{A calculation aid. Check the results independently before use.}}}}%

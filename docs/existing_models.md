@@ -72,6 +72,7 @@ Every summary ends with where the inputs came from:
 
 - **Frames with the section `None`** (rigid links, for example from a column to a wall) are skipped by `sdt beams`, `sdt columns` and `sdt drift`. A horizontal link at a column joint still braces the column: it ends the unbraced length there (NSCP 406.2.5) and adds nothing to ψ (since v0.16.0).
 - **Members too shallow for two layers of bars** (depth up to 2 (cover + stirrup + bar), such as a 400 × 100 member modelled as a beam) are left out and listed in the summary.
+- **Beams set off their frame line** (an edge beam flush with the column face, by a left or right cardinal point or an offset of the line) narrow the effective joint width of `sdt columns`, NSCP 418.8.4.3(b) (since v0.21.0). They are read from the model's `Frame Assignments - Insertion Point`; a model with every frame at its default point needs nothing.
 - **Steel braces** that ETABS classes as beams no longer stop the joint check of `sdt columns`: a member with no concrete section is left out of the joint. Their forces count in the story shear and ri of the redundancy factor ρ (`sdt analyze`).
 - **No local-axis table**: when no frame has a local-axis angle assigned, every angle is read as 0.
 - **ETABS groups**: when the model has groups of frames, `sdt beams` and `sdt design` ask whether to design the whole model or one group (for example the new members of an addition). The forces still come from the whole model.

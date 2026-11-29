@@ -1,4 +1,8 @@
-"""Column shear: the analysis shear and the probable-moment shear Ve (NSCP 422.5, 418.7.6; ACI 22.5, 18.7.6)."""
+"""Column shear: the analysis shear and the probable-moment shear Ve (NSCP 422.5, 418.7.6; ACI 22.5, 18.7.6).
+
+Vc is Eq. 422.5.6.1 / 422.5.7.1 with no cap. In a special moment frame it is 0 only
+when both conditions of 418.7.6.2.1 hold (since v0.21.0; before, always 0).
+"""
 
 import math
 import pandas as pd
@@ -237,6 +241,9 @@ def _column_shear_checks(
         }
     beam_shear = engine.code.beam_shear
     root_fc = math.sqrt(engine.fc)
+    # the two conditions of NSCP 418.7.6.2.1 (the same numbers as the beams, 418.6.5.2)
+    seismic_cfg_half = engine.code.beam_seismic.vc_zero_shear_fraction
+    beam_seismic_axial_divisor = engine.code.beam_seismic.vc_zero_axial_divisor
     output: list[dict] = []
 
     # The probable-strength section (1.25 fy) is the same for every combination,
@@ -316,18 +323,38 @@ def _column_shear_checks(
             for end in ("I", "J"):
                 force = end_forces[end]
                 axial_N = _numeric(force["P"], "P", member) * 1000.0
-                shear_concrete = 0.0
-                if not is_smrf:
-                    # ACI 22.5.6.1 (compression) and 22.5.7.1 (tension, Nu negative)
-                    divisor = (shear_cfg.axial_divisor if axial_N >= 0
-                               else shear_cfg.tension_axial_divisor)
-                    axial_factor = max(0.0, 1.0 + axial_N / (divisor * ag))
-                    shear_concrete = min(
-                        shear_cfg.vc_coeff * root_fc * breadth * effective_depth * axial_factor,
-                        shear_cfg.vc_upper_coeff * root_fc * breadth * effective_depth,
-                    )
                 analysis_shear = abs(_numeric(force[v_name], v_name, member))
                 design_shear = max(analysis_shear, capacity_shear_kN)
+                # NSCP 422.5.6.1 (compression) and 422.5.7.1 (tension, Nu negative);
+                # ACI 22.5.6.1, 22.5.7.1
+                divisor = (shear_cfg.axial_divisor if axial_N >= 0
+                           else shear_cfg.tension_axial_divisor)
+                axial_factor = max(0.0, 1.0 + axial_N / (divisor * ag))
+                shear_concrete = (shear_cfg.vc_coeff * root_fc * breadth * effective_depth
+                                  * axial_factor)
+                vc_reason = ("NSCP 422.5.6.1 / 422.5.7.1 (ACI 22.5.6.1 / 22.5.7.1) with the "
+                             "axial load of the end")
+                if is_smrf:
+                    # NSCP 418.7.6.2.1 (ACI 18.7.6.2.1): over lo, Vc = 0 when both (a) the
+                    # earthquake shear Ve is at least half the required shear and (b) Pu
+                    # with the earthquake is under Ag f'c / 20. Without capacity design
+                    # Ve is not known apart from the analysis shear: (a) is then taken
+                    # as met, on the safe side.
+                    earthquake_half = (not use_capacity
+                                       or capacity_shear_kN >= seismic_cfg_half * design_shear)
+                    low_axial = axial_N < ag * engine.fc / beam_seismic_axial_divisor
+                    if earthquake_half and low_axial:
+                        shear_concrete = 0.0
+                        vc_reason = ("0: NSCP 418.7.6.2.1 (ACI 18.7.6.2.1), Ve >= 1/2 of the "
+                                     "required shear and Pu < Ag f'c/20"
+                                     if use_capacity else
+                                     "0: NSCP 418.7.6.2.1 (ACI 18.7.6.2.1), Pu < Ag f'c/20 and "
+                                     "Ve not separated from the analysis shear (taken as met)")
+                    else:
+                        vc_reason = ("counted: NSCP 418.7.6.2.1 (ACI 18.7.6.2.1) not met ("
+                                     + ("Pu >= Ag f'c/20" if not low_axial
+                                        else "Ve < 1/2 of the required shear")
+                                     + "); " + vc_reason)
                 # Convert design shear to required steel shear after subtracting Vc.
                 # With a target ratio below 1 the ties are sized for the shear
                 # divided by it, so Vu / phi Vn stays at or below the target.
@@ -378,7 +405,7 @@ def _column_shear_checks(
                             else capacity_note or CAPACITY_SHEAR_SKIPPED),
                         "Design_Shear_kN": design_shear,
                         "Vc_kN": shear_concrete / 1000.0,
-                        "Concrete_Shear_Strength_Neglected": is_smrf,
+                        "Concrete_Shear_Strength_Neglected": is_smrf and shear_concrete == 0.0,
                         "Required_Transverse_Legs": required_legs,
                         "Shear_Spacing_Limit_mm": shear_spacing_limit,
                         "Clear_Height_mm": clear_length,
@@ -389,11 +416,7 @@ def _column_shear_checks(
                         "_effective_depth_mm": effective_depth,
                         "_shear_concrete_N": shear_concrete,
                         "_vs_max_N": vs_max,
-                        "Vc_Assumption": (
-                            "0 used conservatively for all SMRF checks"
-                            if is_smrf
-                            else "NSCP 422.5.6 / 422.5.7 (ACI 22.5.6 / 22.5.7) with the axial load of the end"
-                        ),
+                        "Vc_Assumption": vc_reason,
                     }
                 )
     for item in output:

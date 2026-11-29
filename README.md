@@ -1,6 +1,6 @@
 # Structural Design Toolkit
 
-Structural design calculations and ETABS automation, run from the terminal, each command with its inputs in one window. No spreadsheet is needed: results are saved as Excel files, calculation reports as PDF and reinforcement schedules as DXF.
+Structural design calculations and ETABS automation, run from the terminal, each command with its inputs in one window. No spreadsheet is needed: results are saved as Excel files, calculation reports as PDF and reinforcement schedules as DXF. The PDF reports carry the ECCRUZ Corporation logo and colours on every page (see [Calculation reports](docs/calculation_reports.md)).
 
 ## What is in it
 

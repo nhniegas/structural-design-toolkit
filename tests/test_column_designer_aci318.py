@@ -594,10 +594,31 @@ class TestColumnShear:
         expected = 0.17 * (1 + 1500e3 / (14 * 500**2)) * math.sqrt(28) * 500 * d / 1000
         assert rows[0]["Vc_kN"] == pytest.approx(expected, rel=1e-6)
 
-    def test_smrf_ignores_concrete_shear(self):
+    def test_smrf_counts_vc_above_the_axial_limit(self):
+        """NSCP 418.7.6.2.1(b): Pu = 1500 kN > Ag f'c / 20 = 250000 x 28 / 20 = 350 kN,
+        so Vc is counted, 0.17 (1 + Nu / 14 Ag) sqrt(f'c) b d (NSCP 422.5.6.1)."""
         rows, _ = self._run(is_smrf=True)
+        expected = 0.17 * (1 + 1500e3 / (14 * 500**2)) * math.sqrt(28) * 500 * 437.5 / 1000
+        assert all(r["Vc_kN"] == pytest.approx(expected, rel=1e-6) for r in rows)
+        assert not any(r["Concrete_Shear_Strength_Neglected"] for r in rows)
+        assert all("not met" in r["Vc_Assumption"] for r in rows)
+
+    def test_smrf_drops_vc_at_low_axial_with_earthquake_shear(self):
+        """NSCP 418.7.6.2.1: Pu = 200 kN < 350 kN and Ve (capacity) governs the
+        required shear, so Vc = 0."""
+        forces = force_table(combos={"EQ": (200.0, 40.0, 0.0, 0.0, 50.0)})
+        rows, _ = self._run(is_smrf=True, forces=forces)
+        assert all(r["Capacity_Based_Ve_kN"] >= 0.5 * r["Design_Shear_kN"] for r in rows)
         assert all(r["Vc_kN"] == 0.0 for r in rows)
         assert all(r["Concrete_Shear_Strength_Neglected"] for r in rows)
+
+    def test_no_cap_on_the_simple_vc(self):
+        """NSCP 422.5.6.1 has no 0.29 sqrt(f'c) cap (that belongs to Table 422.5.6.1):
+        Nu = 6000 kN gives 0.17 (1 + 6000e3 / (14 x 250000)) = 0.461 sqrt(f'c) b d."""
+        forces = force_table(combos={"P": (6000.0, 40.0, 0.0, 0.0, 50.0)})
+        rows, _ = self._run(is_smrf=False, forces=forces)
+        expected = 0.17 * (1 + 6000e3 / (14 * 500**2)) * math.sqrt(28) * 500 * 437.5 / 1000
+        assert rows[0]["Vc_kN"] == pytest.approx(expected, rel=1e-6)
 
     def test_smrf_design_shear_is_capacity_based(self):
         """ACI 18.7.6.1: design shear is at least (Mpr,top + Mpr,bottom)/ln."""
@@ -622,7 +643,8 @@ class TestColumnShear:
 # ==========================================================================
 # 8. SMRF JOINT: STRONG-COLUMN / WEAK-BEAM AND JOINT SHEAR (mock ETABS model)
 # ==========================================================================
-def build_joint_model(beam_top_bars=4, beam_bottom_bars=3, column_bars_layout_index=3):
+def build_joint_model(beam_top_bars=4, beam_bottom_bars=3, column_bars_layout_index=3,
+                      beam_width=300.0):
     """One interior joint: columns above and below, beams left and right.
 
     Geometry (mm):  joint P1 at (0, 0, 3000);  columns run to z = 0 and z = 6000;
@@ -640,9 +662,9 @@ def build_joint_model(beam_top_bars=4, beam_bottom_bars=3, column_bars_layout_in
     )
     frame_data = pd.DataFrame(
         [frame_row("C1").to_dict(), frame_row("C2").to_dict(),
-         {"UniqueName": "B1", "DesignType": "Beam", "Width": 300.0, "Depth": 600.0,
+         {"UniqueName": "B1", "DesignType": "Beam", "Width": beam_width, "Depth": 600.0,
           "f'c": 28.0, "fy": 415.0, "fys": 415.0, "Diameter": np.nan},
-         {"UniqueName": "B2", "DesignType": "Beam", "Width": 300.0, "Depth": 600.0,
+         {"UniqueName": "B2", "DesignType": "Beam", "Width": beam_width, "Depth": 600.0,
           "f'c": 28.0, "fy": 415.0, "fys": 415.0, "Diameter": np.nan}]
     )
     # Forces: columns 3000 mm long carry 1500 kN axial; beams only need a Station range.
@@ -657,7 +679,7 @@ def build_joint_model(beam_top_bars=4, beam_bottom_bars=3, column_bars_layout_in
     for name in ("B1", "B2"):
         for face, n_bars in (("TOP", beam_top_bars), ("BOTTOM", beam_bottom_bars)):
             beam_rows.append(
-                {"UniqueName": name, "Face": face, "Width": 300.0, "Depth": 600.0,
+                {"UniqueName": name, "Face": face, "Width": beam_width, "Depth": 600.0,
                  "f'c": 28.0, "fy": 415.0, "dm": 25.0, "ds": 10.0, "cc": 40.0,
                  "n_left_L1": n_bars, "n_left_L2": 0, "n_left_L3": 0,
                  "n_right_L1": n_bars, "n_right_L2": 0, "n_right_L3": 0}
@@ -711,16 +733,49 @@ class TestSmrfJoint:
     def test_joint_shear_capacity_hand_calc(self):
         """HAND CALC (ACI 18.8.4.1): phi*Vn = 0.85 * coeff * sqrt(fc') * Aj.
 
-        Joint confined on two opposite faces by the beams -> coefficient 1.2.
-        Joint depth = 500 mm, effective width = min(500, 300 + 500) = 500 mm.
+        Beams 400 wide on two opposite faces, 400 >= 3/4 x 500 = 375 (NSCP 418.8.4.2):
+        confined on two opposite faces -> coefficient 1.2 (Table 418.8.4.1).
+        Joint depth = 500 mm, effective width = min(500, 400 + 500) = 500 mm.
         """
-        result = col_joints._evaluate_smrf_joints(**build_joint_model())
+        result = col_joints._evaluate_smrf_joints(**build_joint_model(beam_width=400.0))
         row = result.iloc[0]
         aj = 500 * 500
         expected = 0.85 * row["Nominal_Joint_Shear_Coefficient"] * math.sqrt(28) * aj / 1000
         assert row["Joint_Area_mm2"] == pytest.approx(aj)
         assert row["phi_Vn_kN"] == pytest.approx(expected)
         assert row["Nominal_Joint_Shear_Coefficient"] == pytest.approx(1.2)
+
+    def test_narrow_beams_do_not_confine_the_joint(self):
+        """NSCP 418.8.4.2: 300 wide beams are under 3/4 x 500 = 375 mm, so neither
+        face counts as confined: coefficient 1.0, not 1.2."""
+        row = col_joints._evaluate_smrf_joints(**build_joint_model()).iloc[0]
+        assert row["Joint_Confined_Faces"] == 0
+        assert row["Nominal_Joint_Shear_Coefficient"] == pytest.approx(1.0)
+
+    def test_eccentric_beam_narrows_the_joint(self):
+        """NSCP 418.8.4.3(b): beams 100 mm off the column centre: effective width
+        = 2 x (250 - 100) = 300 mm < min(500, 300 + 500): Aj = 500 x 300."""
+        model = build_joint_model()
+        model["beam_offsets"] = {"B1": 100.0, "B2": 100.0}
+        row = col_joints._evaluate_smrf_joints(**model).iloc[0]
+        assert row["Joint_Area_mm2"] == pytest.approx(500 * 300)
+
+    def test_beam_wider_than_the_column_allows_fails(self):
+        """NSCP 418.6.2.1(c): a 500 x 500 column takes a beam of at most
+        500 + 2 min(500, 0.75 x 500) = 1250 mm; a 1300 mm beam fails."""
+        row = col_joints._evaluate_smrf_joints(**build_joint_model(beam_width=1300.0)).iloc[0]
+        assert "418.6.2.1(c)" in row["Joint_Shear_Check"]
+        ok = col_joints._evaluate_smrf_joints(**build_joint_model(beam_width=1200.0)).iloc[0]
+        assert "418.6.2.1(c)" not in ok["Joint_Shear_Check"]
+
+    def test_insertion_points_give_the_beam_offsets(self):
+        """A left or right cardinal point puts the beam axis half its width off the
+        line; the default (centroid) and top centre leave it on the line."""
+        table = pd.DataFrame({"UniqueName": ["B1", "B2", "B3"],
+                              "CardinalPt": ["7 (Top Left)", "8 (Top Center)", "Top Right"]})
+        frame = pd.DataFrame({"UniqueName": ["B1", "B2", "B3"], "Width": [300.0, 300.0, 250.0]})
+        assert col_tables._extract_beam_offsets(table, frame) == {"B1": 150.0, "B3": 125.0}
+        assert col_tables._extract_beam_offsets(None, frame) == {}
 
     def test_column_shear_comes_from_beam_probable_moments(self):
         """HAND CALC (ACI 18.8.2.1, R18.8.2): joint column shear from the BEAMS.

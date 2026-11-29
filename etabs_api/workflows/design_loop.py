@@ -67,7 +67,7 @@ from etabs_api.workflows.sections import (  # noqa: E402
 
 DEPTH_FAILURES = ("MAX BARS", "SMRF STEEL RATIO", "SMRF MOMENT", "DEFLECTION",
                   "DEPTH BELOW THE BEAM IT CARRIES")
-WIDTH_FAILURES = ("SHEAR SPACING", "SHEAR STRENGTH")
+WIDTH_FAILURES = ("SHEAR SPACING", "SHEAR STRENGTH", "SMRF BEAM WIDTH")
 BCC_REQUIRED = 1.2
 SMRF_RHO_LIMIT = 0.025
 COLUMN_RHO_LIMIT = 0.06
@@ -491,7 +491,8 @@ def beam_actions(results: pd.DataFrame, sections: dict[str, Section], lengths: d
             reason = next(k for k in DEPTH_FAILURES if k in statuses).lower()
         elif any(key in statuses for key in WIDTH_FAILURES):
             new = grow_beam(section, "width", settings.ranges, settings.limits)
-            reason = "shear spacing"
+            reason = ("SMRF beam width" if "SMRF BEAM WIDTH" in statuses
+                      else "shear spacing")
         elif failing and "FAIL" in failing:
             new, reason = grow_beam(section, "depth", settings.ranges, settings.limits), "failed"
         else:

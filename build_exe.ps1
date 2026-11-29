@@ -23,8 +23,9 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # here because build123d loads it and PyInstaller does not find it.
 # The icon is assets\sdt.ico (tools\make_icon.py draws it; the build only reads it).
 # It is also packed as a file: the dialogs show it on their windows.
+# assets\ecc_logo.png is the company logo in the header of every PDF report (since v0.21.0).
 python -m PyInstaller main.py --name sdt --console --onedir --noconfirm --clean `
-    --icon assets\sdt.ico --add-data "assets\sdt.ico;assets" `
+    --icon assets\sdt.ico --add-data "assets\sdt.ico;assets" --add-data "assets\ecc_logo.png;assets" `
     --collect-data steelpy --collect-data ezdxf `
     --collect-data sectionproperties --collect-data concreteproperties `
     --collect-data pylatex --collect-binaries lib3mf `
