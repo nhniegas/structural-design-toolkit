@@ -1,7 +1,7 @@
 """The ECC drafting standard for the DXF drawings sdt writes.
 
 ECCRUZ Corporation's standard, documented with its template, plot styles and tools in
-``Desktop\\ECC DRAFTING STANDARDS`` (its CLAUDE.md): **colour = pen**. Every object is
+``Desktop\\ECC STRUCTURAL LIBRARY\\ECC DRAFTING STANDARDS`` (its CLAUDE.md): **colour = pen**. Every object is
 ByLayer; the layer carries the colour, and the plot style ``ECC_FULL for Paper.ctb`` turns the
 colour into the plotted lineweight (5 = 0.53, 6/7 = 0.45, 4 = 0.40, 2 = 0.30, 1 = 0.18,
 3 = 0.15, 52 = 0.13, 251/252 = 0.09 grey). No lineweight is set on objects or layers.
@@ -44,7 +44,11 @@ LAYERS = {
 TEXT_STYLE = "SIMPLEX"
 TEXT_FONT = "simplex.shx"
 TEXT_WIDTH = 0.85
-STANDARD_FOLDER = os.path.join(os.path.expanduser("~"), "Desktop", "ECC DRAFTING STANDARDS")
+# Since 2026-11-29 the standard lives in the ECC structural library; the old Desktop folder is the fallback.
+STANDARD_FOLDER = next((p for p in (
+    os.path.join(os.path.expanduser("~"), "Desktop", "ECC STRUCTURAL LIBRARY", "ECC DRAFTING STANDARDS"),
+    os.path.join(os.path.expanduser("~"), "Desktop", "ECC DRAFTING STANDARDS")) if os.path.isdir(p)),
+    os.path.join(os.path.expanduser("~"), "Desktop", "ECC STRUCTURAL LIBRARY", "ECC DRAFTING STANDARDS"))
 TEMPLATE_DXF = os.path.join(STANDARD_FOLDER, "template", "ECC STANDARD.dxf")
 
 
