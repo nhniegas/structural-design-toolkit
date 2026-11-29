@@ -28,7 +28,7 @@ A window then shows the summary: the floors, the counts of what was drawn and th
 
 The floors are drawn side by side in one row, from the lowest, each with its title (`2F FRAMING PLAN`) and elevation. A story with no beam, column or wall is left out.
 
-Since v0.20.0 the plans follow the **ECC drafting standard** (`utilities/ecc_drafting.py`; the standard itself, with its template and plot styles, is in `Desktop\ECC DRAFTING STANDARDS`): colour = pen through `ECC_FULL for Paper.ctb`, every object ByLayer with no lineweight of its own, text in SIMPLEX at width 0.85.
+Since v0.20.0 the plans follow the **ECC drafting standard** (`utilities/ecc_drafting.py`; the standard itself, with its template and plot styles, is in `Desktop\ECC STRUCTURAL LIBRARY\ECC DRAFTING STANDARDS`): colour = pen through `ECC_FULL for Paper.ctb`, every object ByLayer with no lineweight of its own, text in SIMPLEX at width 0.85.
 
 | Item | How | Layer (colour, plotted pen) |
 |---|---|---|
