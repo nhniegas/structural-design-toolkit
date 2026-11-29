@@ -85,6 +85,7 @@ _BEAM_RESULT_LABELS = {
     "Ve_right_kN": "Vₑ, right (kN)",
     "SMRF_Flexure_Ratio_Check": "SMRF moment strength ratio check",
     "SMRF_Rho_Check": "SMRF steel ratio check",
+    "SMRF_Width_Check": "SMRF beam width check",
     "n_side_per_face_gov": "Side bars / face (governing)",
     "Stirrup_Legs": "Stirrup legs",
     "Vc_zero_left": "Concrete shear suppressed (left)",

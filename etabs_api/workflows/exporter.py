@@ -425,6 +425,16 @@ class ETABSDataExporter:
         if supports is None or "UniqueName" not in getattr(supports, "columns", ()):
             supports = pd.DataFrame(columns=["UniqueName", "UX", "UY", "UZ", "RX", "RY", "RZ"])
         self._write_dataframe_to_excel(df=supports, sheet_name="SUPPORTS")
+        # The insertion points: a beam set off its frame line (an edge beam flush with
+        # the column face) narrows the effective joint width, NSCP 418.8.4.3(b).
+        # A model with every frame at its default point may have no such table.
+        try:
+            insertion = self.etabs.get_data("Frame Assignments - Insertion Point")
+        except RuntimeError:
+            insertion = None
+        if insertion is None or "UniqueName" not in getattr(insertion, "columns", ()):
+            insertion = pd.DataFrame(columns=["UniqueName", "CardinalPt"])
+        self._write_dataframe_to_excel(df=insertion, sheet_name="INSERTION POINTS")
 
     def display_slab_flanges(self, members: list | None = None) -> pd.DataFrame:
         """The slab on each side of every beam and the clear distance to the next web

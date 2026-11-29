@@ -229,7 +229,7 @@ def listed_combinations(combos: dict[str, dict]) -> dict[str, list[str]]:
 # =============================================================================
 # PICTURES
 # =============================================================================
-INK, AMBER_DARK = "#1A1A1A", "#1F4E9A"   # the column marks in the blue of ETABS
+INK, AMBER_DARK = "#1A1A1A", "#776313"   # the column marks in the report accent (the ECC logo)
 
 
 def draw_plan(floor, path: str) -> str:
@@ -387,7 +387,7 @@ def _figure(name: str, width: str, caption: str) -> str:
 def _part(letter: str, title: str, text: str) -> str:
     return "\n".join([
         r"\clearpage\vspace*{52mm}",
-        r"{\color{sdtamber}\rule{24mm}{2.4pt}}\par\vspace{5mm}",
+        r"{\color{sdtgold}\rule{24mm}{2.4pt}}\par\vspace{5mm}",
         r"{\fontsize{15}{18}\selectfont\sdtsoft{PART " + letter + r"}}\par\vspace{2mm}",
         r"{\fontsize{30}{34}\selectfont\bfseries " + _tex(title) + r"}\par\vspace{6mm}",
         r"\parbox{120mm}{\raggedright\large\sdtsoft{" + _tex(text) + r"}}", r"\clearpage"])

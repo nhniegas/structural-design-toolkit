@@ -7,6 +7,8 @@ Only the text preparation is tested here; writing the PDF needs a LaTeX
 install and is not run in the tests.
 """
 
+import os
+
 import sys
 from pathlib import Path
 
@@ -98,6 +100,23 @@ def test_the_style_names_what_the_report_is_of_and_marks_a_ratio_over_its_limit(
         r"B\_300X500 \& 50\% of C:\textbackslash{}x")
 
 
+def test_every_report_colour_is_defined_in_the_preamble():
+    """An undefined colour stops pdflatex: the project report used sdtamber, never
+    defined, and its PDF failed in v0.20.0."""
+    import pathlib
+    import re
+    from utilities import report_style as style
+
+    defined = set(re.findall(r"\\definecolor\{(sdt[a-z]+)\}", style.preamble("T", "C", "S", "c", "f", "d")))
+    root = pathlib.Path(__file__).resolve().parents[1]
+    used = set()
+    for folder in ("design", "etabs_api", "utilities"):
+        for path in (root / folder).rglob("*.py"):
+            used |= set(re.findall(r"(?:color|colorbox|cellcolor|rowcolor)\}?\{(sdt[a-z]+)\}",
+                                   path.read_text(encoding="utf-8")))
+    assert used and used <= defined, sorted(used - defined)
+
+
 def test_the_preamble_has_the_header_the_footer_and_a_fallback_for_each_package():
     from utilities import report_style as style
 
@@ -105,14 +124,16 @@ def test_the_preamble_has_the_header_the_footer_and_a_fallback_for_each_package(
                           "11 October 2026")
     for expected in ("Beam Design", "ACI 318M-14", "Model: t34", "11 October 2026",
                      "sdt beams", "t34.pdf", "Check the results independently",
-                     r"\definecolor{sdtaccent}{HTML}{1F4E9A}", r"Page \sdtpages"):
+                     r"\definecolor{sdtaccent}{HTML}{776313}", r"Page \sdtpages",
+                     "ECCRUZ Corporation", "ecc_logo.png", r"\definecolor{sdtgold}{HTML}{AD9F33}"):
         assert expected in text
     # a missing package gives a plainer report, never a failed one
     for package in ("tgheros", "sansmath", "colortbl", "fancyhdr"):
         assert rf"\IfFileExists{{{package}.sty}}" in text
     # "Page x of y" is written with no package: lastpage is not asked for
     assert "lastpage.sty" not in text and r"\newlabel{sdtlastpage}" in text
-    assert style.INK == "1A1A1A" and style.ACCENT == "1F4E9A"      # the blue of ETABS
+    assert style.INK == "1A1A1A" and style.ACCENT == "776313"      # the dark gold of the ECC logo
+    assert os.path.isfile(style.logo_path())                          # assets/ecc_logo.png
     assert r"\colorbox{sdtaccent}{\textcolor{white}" in text        # the SDT mark
 
 

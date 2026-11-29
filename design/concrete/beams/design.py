@@ -333,6 +333,7 @@ def _execute_beam_design(
         prev_state = None
         smrf_flexure_check = "N/A"
         smrf_rho_check = "N/A"
+        smrf_width_check = "N/A"
 
         story = b_row.get("Story", "-")
         moments = df_b[["Mu_left", "Mu_mid", "Mu_right"]].max(axis=1)
@@ -518,6 +519,12 @@ def _execute_beam_design(
                     if seismic_checker.check_reinforcement_ratio_limits()["all_passed"]
                     else "FAIL"
                 )
+                # NSCP 418.6.2.1(b) (ACI 18.6.2.1(b)): bw at least the lesser of
+                # 0.3h and 250 mm
+                min_width = min(code.beam_seismic.min_width_to_depth * float(b_height),
+                                code.beam_seismic.min_width)
+                smrf_width_check = ("PASS" if float(b_width) >= min_width - 0.5
+                                    else f"FAIL: bw {float(b_width):g} < {min_width:g} mm")
 
             if is_cantilever and seismic_here:
                 # "Free at PtI" means the support is at the J end (right engine).
@@ -819,6 +826,7 @@ def _execute_beam_design(
                     member_type, dcr_targets.DEFLECTION)
             summary["SMRF_Flexure_Ratio_Check"] = smrf_flexure_check
             summary["SMRF_Rho_Check"] = smrf_rho_check
+            summary["SMRF_Width_Check"] = smrf_width_check
 
             # --- NEW: Catch Congestion Warnings ---
             if (
@@ -834,6 +842,11 @@ def _execute_beam_design(
             elif smrf_rho_check == "FAIL":
                 summary["Design_Status"] = (
                     "FAILED: SMRF STEEL RATIO ABOVE 2.5% (NSCP 418.6.3.1; ACI 18.6.3.1)"
+                )
+            elif smrf_width_check.startswith("FAIL"):
+                summary["Design_Status"] = (
+                    "FAILED: SMRF BEAM WIDTH UNDER THE LESSER OF 0.3h AND 250 mm "
+                    "(NSCP 418.6.2.1(b); ACI 18.6.2.1(b))"
                 )
             elif section_failures:  # the section, not the stirrups, is too small
                 summary["Design_Status"] = "FAILED: " + "; ".join(section_failures)

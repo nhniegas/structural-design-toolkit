@@ -751,6 +751,21 @@ def test_design_reports_the_design_shear_and_the_smrf_checks():
     assert row["Ve_left_kN"] >= row["V_sway_max_kN"] > 0    # sway shear plus gravity shear
     assert row["SMRF_Flexure_Ratio_Check"] in ("PASS", "FAIL")
     assert row["SMRF_Rho_Check"] in ("PASS", "FAIL")
+    assert row["SMRF_Width_Check"] == "PASS"     # 300 >= min(0.3 x 600, 250) = 180
+
+
+def test_a_narrow_smrf_beam_fails_the_width_rule():
+    """NSCP 418.6.2.1(b): bw >= the lesser of 0.3h and 250 mm. A 200 x 900 beam needs
+    min(270, 250) = 250 mm."""
+    props = _mock_beam_properties()
+    props["Width"], props["Depth"] = 200.0, 900.0
+    results = beam_design.execute_beam_design(
+        df_beam_props=props, df_frame_forces=_mock_force_table(),
+        enable_seismic_design=True, gravity_combo_name="GRAV",
+    )
+    row = results.iloc[0]
+    assert row["SMRF_Width_Check"].startswith("FAIL")
+    assert "418.6.2.1(b)" in row["Design_Status"] or row["Design_Status"].startswith("FAILED")
 
 
 def test_non_seismic_design_marks_the_smrf_checks_not_applicable():

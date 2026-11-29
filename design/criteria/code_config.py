@@ -74,7 +74,7 @@ class StrengthReductionConfig:
     compression_spiral: float = 0.75
     shear: float = 0.75
     torsion: float = 0.75
-    joint_shear: float = 0.85  # ACI 21.2.4.1
+    joint_shear: float = 0.85  # beam-column joints     NSCP 421.2.4.3 (ACI 21.2.4.3)
     tension_controlled_strain: float = 0.005  # ACI 21.2.2 (Grade 420 reinforcement)
 
     def phi_flexure(
@@ -291,7 +291,8 @@ class ColumnShearConfig:
     vc_coeff: float = 0.17  #                                                    ACI 22.5.6.1
     axial_divisor: float = 14.0  # 1 + Nu/(14*Ag)                                ACI 22.5.6.1
     tension_axial_divisor: float = 3.5  # 1 + Nu/(3.5*Ag), Nu negative           ACI 22.5.7.1
-    vc_upper_coeff: float = 0.29  # practical upper cap on Vc
+    # No cap with Eq. 422.5.6.1: the 0.29 sqrt(fc') limit belongs to the detailed
+    # method of Table 422.5.6.1, which the program does not use.
 
 
 @dataclass(frozen=True)

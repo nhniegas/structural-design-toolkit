@@ -177,6 +177,65 @@ def _extract_frame_angles(frame_table: pd.DataFrame) -> dict[str, float]:
     return angles
 
 
+_LEFT_CARDINALS = {1, 4, 7}      # bottom, middle, top left
+_RIGHT_CARDINALS = {3, 6, 9}     # bottom, middle, top right
+
+
+def _cardinal_number(value) -> int | None:
+    """The number of an ETABS cardinal point ("8 (Top Center)", "Top Center", 8)."""
+    text = str(value).strip().casefold()
+    match = re.match(r"\s*(\d+)", text)
+    if match:
+        return int(match.group(1))
+    names = {"bottom left": 1, "bottom center": 2, "bottom right": 3, "middle left": 4,
+             "middle center": 5, "middle right": 6, "top left": 7, "top center": 8,
+             "top right": 9, "centroid": 10, "shear center": 11}
+    return names.get(text)
+
+
+def _extract_beam_offsets(insertion_table: pd.DataFrame | None,
+                          frame_data: pd.DataFrame) -> dict[str, float]:
+    """How far each beam axis lies off its frame line in plan (mm), from the ETABS
+    insertion points: half the beam width for a left or right cardinal point, plus
+    any plan offset of the line at the ends (the larger end). For the effective
+    joint width of NSCP 418.8.4.3(b) (ACI 18.8.4.3(b)). Beams at their default
+    point, and every beam of a model without the table, are left out (offset 0).
+    """
+    if insertion_table is None or getattr(insertion_table, "empty", True):
+        return {}
+    table = _clean_table(insertion_table)
+    if "UniqueName" not in table.columns:
+        return {}
+    widths = {}
+    if {"UniqueName", "Width"} <= set(frame_data.columns):
+        for name, width in zip(frame_data["UniqueName"], frame_data["Width"]):
+            value = pd.to_numeric(width, errors="coerce")
+            if pd.notna(value):
+                widths[_normalize_object_name(name)] = float(value)
+    cardinal_column = next((c for c in table.columns
+                            if c.replace(" ", "").casefold() in ("cardinalpt", "cardinalpoint")), None)
+    # explicit offsets of the line in the local 3 direction (horizontal for a beam)
+    offset_columns = [c for c in table.columns
+                      if re.fullmatch(r"offset\s*3\s*[ij]|offset[ij]\s*3",
+                                      c.replace("_", "").casefold())]
+    offsets: dict[str, float] = {}
+    for _, row in table.iterrows():
+        name = _normalize_object_name(row["UniqueName"])
+        if not name:
+            continue
+        offset = 0.0
+        if cardinal_column is not None:
+            point = _cardinal_number(row[cardinal_column])
+            if point in _LEFT_CARDINALS or point in _RIGHT_CARDINALS:
+                offset = 0.5 * widths.get(name, 0.0)
+        explicit = [abs(float(v)) for v in
+                    pd.to_numeric(row[offset_columns], errors="coerce").dropna()]
+        offset += max(explicit, default=0.0)
+        if offset > 0:
+            offsets[name] = offset
+    return offsets
+
+
 def _extract_frame_labels(frame_table: pd.DataFrame) -> dict[str, str]:
     """Read ETABS display labels, keyed by normalized frame UniqueName."""
     name_column = _find_column(

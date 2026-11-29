@@ -25,6 +25,7 @@ from design.concrete.columns.tables import (
     _common_column_mark,
     _deduplicate_frame_data,
     _expand_combo_permutations,
+    _extract_beam_offsets,
     _extract_frame_angles,
     _extract_point_coordinates,
     _frame_local_axes,
@@ -180,9 +181,12 @@ def design_columns(
             for name in connectivity["UniqueName"].dropna():
                 frame_angles.setdefault(name, 0.0)
         point_coordinates = _extract_point_coordinates(point_table)
+        # beams set off their frame lines (NSCP 418.8.4.3(b)); none in older data
+        beam_offsets = _extract_beam_offsets(tables.get("INSERTION POINTS"), frame_data)
     else:
         frame_angles = {}
         point_coordinates = {}
+        beam_offsets = {}
     # The slenderness needs the frame around each column (lu and k) whether or
     # not the seismic checks are on; without the joint coordinates it uses the
     # joint to joint length and k = 1.0.
@@ -696,6 +700,7 @@ def design_columns(
                 for member in column_candidates
             },
             progress=report_progress,
+            beam_offsets=beam_offsets,
         )
         initial_joints = _skip_joint_checks(initial_joints, skipped_joints)
 

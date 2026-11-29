@@ -1,4 +1,10 @@
-"""Beam-column joints of a special moment frame: strong column - weak beam and joint shear (NSCP 418.7.3, 418.8; ACI 18.7.3, 18.8)."""
+"""Beam-column joints of a special moment frame: strong column - weak beam and joint shear (NSCP 418.7.3, 418.8; ACI 18.7.3, 18.8).
+
+Since v0.21.0 a face counts as confined only with a beam at least 3/4 of the effective
+joint width, in either direction (418.8.4.2); the effective width takes rule (b) of
+418.8.4.3 with the beams' insertion-point offsets; and a beam wider than
+c2 + 2 min(c2, 0.75 c1) fails the joint (418.6.2.1(c)).
+"""
 
 import math
 import numpy as np
@@ -62,6 +68,7 @@ def _evaluate_smrf_joints(
     cover: float,
     column_layouts: dict[str, list[tuple[float, float, int]]],
     progress=None,
+    beam_offsets: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """Evaluate SMRF column/beam ratio, panel shear, and continuity at each joint.
 
@@ -69,6 +76,9 @@ def _evaluate_smrf_joints(
     combinations; column nominal strength uses the combination-specific axial
     force. The local beam basis uses beta=0 when the ETABS table supplies no beam
     angle (the current Local Axes table contains columns only).
+    ``beam_offsets`` (mm, by beam) is how far each beam axis lies off its frame
+    line in plan, from the ETABS insertion points, for the effective joint width
+    of NSCP 418.8.4.3(b); a beam not in it is on its line.
     """
     if not is_smrf:
         return pd.DataFrame()
@@ -656,8 +666,19 @@ def _evaluate_smrf_joints(
                     largest_beam_width = max(
                         beam_strengths[beam]["Beam_Width_mm"] for beam in members
                     )
+                    # NSCP 418.8.4.3 (ACI 18.8.4.3): the overall column width, at most
+                    # (a) the beam width plus the joint depth and (b) twice the smaller
+                    # distance from the beam axis to a column side. The beam axis lies
+                    # off the column centre by its insertion-point offset (0 when the
+                    # model has none); the largest offset of the beams in line governs.
+                    largest_offset = max(
+                        (abs(float((beam_offsets or {}).get(beam, 0.0))) for beam in members),
+                        default=0.0,
+                    )
                     effective_joint_width = min(
-                        joint_width, largest_beam_width + joint_depth
+                        joint_width,
+                        largest_beam_width + joint_depth,
+                        max(joint_width - 2.0 * largest_offset, 0.0),
                     )
                     aj = joint_depth * effective_joint_width
                     adequate_transverse_sides: set[int] = set()
@@ -702,16 +723,29 @@ def _evaluate_smrf_joints(
                         1 if item[3] > 0 else -1 for item in group
                     }
                     in_plane_faces = min(len(in_plane_sides), 2)
-                    face_count = in_plane_faces + min(
-                        len(adequate_transverse_sides), 2
-                    )
+                    # NSCP 418.8.4.2 (ACI 18.8.4.2): a face is confined by a beam only
+                    # when the beam is at least 3/4 of the effective joint width, the
+                    # beams in the frame direction as much as the transverse ones.
+                    confined_in_plane_sides = {
+                        1 if item[3] > 0 else -1
+                        for item in group
+                        if beam_strengths[item[0]]["Beam_Width_mm"]
+                        >= CODE.column_seismic.transverse_beam_width_fraction
+                        * effective_joint_width - 1e-6
+                    }
+                    confined_in_plane = min(len(confined_in_plane_sides), 2)
+                    confined_transverse = min(len(adequate_transverse_sides), 2)
+                    face_count = confined_in_plane + confined_transverse
                     joint_cfg = CODE.column_seismic
+                    # Table 418.8.4.1: four faces 1.7; three faces or two opposite
+                    # faces 1.2; other cases 1.0
                     coefficient = (
                         joint_cfg.joint_shear_coeff_4_faces
                         if face_count >= 4
                         else (
                             joint_cfg.joint_shear_coeff_3_faces
-                            if face_count >= 3 or in_plane_faces == 2
+                            if face_count >= 3 or confined_in_plane == 2
+                            or confined_transverse == 2
                             else joint_cfg.joint_shear_coeff_other
                         )
                     )
@@ -757,6 +791,16 @@ def _evaluate_smrf_joints(
                         dimension_problems.append(
                             f"NSCP 418.8.2.4 (ACI 18.8.2.4): joint depth {joint_depth:.0f} mm < half of the "
                             f"{deepest_beam:.0f} mm beam")
+                    # NSCP 418.6.2.1(c) (ACI 18.6.2.1(c)): a beam is no wider than the
+                    # column (c2, across the beam) plus, on each side, the lesser of c2
+                    # and 0.75 c1 (c1, the column along the beam).
+                    widest_beam = max(beam_strengths[beam]["Beam_Width_mm"] for beam in members)
+                    beam_width_limit = joint_width + 2.0 * min(joint_width, 0.75 * joint_depth)
+                    if widest_beam > beam_width_limit + 1e-6:
+                        dimension_problems.append(
+                            f"NSCP 418.6.2.1(c) (ACI 18.6.2.1(c)): beam {widest_beam:.0f} mm wider "
+                            f"than c2 + 2 min(c2, 0.75 c1) = {beam_width_limit:.0f} mm")
+                        dimension_ratio = max(dimension_ratio, widest_beam / beam_width_limit)
                     if dimension_problems:
                         joint_shear_check = "FAIL: " + "; ".join(dimension_problems)
                         # the loop grows the column side through the joint utilization
