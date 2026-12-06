@@ -153,7 +153,9 @@ class BeamTorsionConfig:
 class BeamDetailingConfig:
     """Bar spacing and layout rules used when placing beam reinforcement."""
 
-    min_clear_spacing: float = 25.0  # mm                                      ACI 25.2.1
+    # NSCP 425.2.1 (ACI 25.2.1). The NSCP 2015 print reads 50 mm: a misprint
+    # (Nhel, 2026-12-06); 25 mm is applied. Do not change it to 50.
+    min_clear_spacing: float = 25.0  # mm                         NSCP 425.2.1 (ACI 25.2.1)
     aggregate_spacing_factor: float = 4.0 / 3.0  # 4/3 * aggregate size        ACI 25.2.1
     default_aggregate_size: float = 25.0  # mm, project assumption
     max_clear_spacing_target: float = 150.0  # mm, project rule for bar count
