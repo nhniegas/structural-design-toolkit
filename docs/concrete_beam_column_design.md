@@ -354,6 +354,8 @@ A beam face needs enough bars to keep them close together. There are two rules f
 
 The dialog offers your last choice first; the first time, it offers the code spacing.
 
+The least clear spacing of the bars in a layer is the greatest of 25 mm, the bar diameter and 4/3 of the aggregate (NSCP 425.2.1; ACI 25.2.1). The NSCP 2015 print reads 50 mm there; that is a misprint, and sdt applies 25 mm (since v0.21.2 this is stated; the value has not changed).
+
 The choice matters for seismic design. The extra bars of the office rule raise the probable moments of the beam, and with them the capacity shear Ve of the beam and the joint shear and capacity shear of the columns. On a wide beam with a short span this can be the whole reason the shear check fails. The summary and the calculation report say which rule was used.
 
 ### Girders with a clear span under 4d
