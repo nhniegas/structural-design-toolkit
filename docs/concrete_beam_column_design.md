@@ -505,6 +505,8 @@ Interior tie style:
 | Crossties | One tie per pair of opposite face bars, with a 135-degree hook at each end |
 | Closed inner hoops | Closed hoops, each enclosing two neighbouring bar positions on opposite faces. An odd position left over keeps a crosstie |
 
+**Bends** (since v0.21.3). Hoops, inner hoops and crossties are drawn with the least inside bend diameter of NSCP Table 425.3.2 (ACI 25.3.2): 4 tie diameters for 10 to 16 mm ties, 6 for 20 to 25 mm, or the diameter of the main bar when that is larger. Hook extensions are 6 tie diameters, at least 75 mm. The bend is usually wider than the bar in it: the bar touches the tie at the face, the leg beside it runs clear of the bar, and a corner bar rests on the bend, a little in from both faces (3.4 mm for a 25 mm bar in a 12 mm hoop). Only the drawing moves that bar; the design keeps its position against both legs. Before v0.21.3 the ties were bent tight around the bar.
+
 ### Bundled bars
 
 A layout position holds one to four bars. The position is the bar that sits against the tie; the others are placed so the bars touch:
@@ -519,8 +521,8 @@ On a circular column, bundles follow the face rules with "toward the core" meani
 
 Hooks at bundles:
 
-- **One bar, or a corner pair on the diagonal:** the normal 135-degree bend around the bar.
-- **Bundle of three or four, or a second bar stacked behind the bar a hoop closes on:** no bend around the first bar. The tie turns with a sharp corner, runs flat past two bars, then bends 45 degrees toward the core. The hook extension leaves the bundle diagonally into the core, 135 degrees from the leg the tie arrived on, and clears every bar of the bundle.
+- **One bar, a face pair at a crosstie, or a corner pair on the diagonal:** the normal 135-degree bend around the bar.
+- **Bundle of three or four, or a second bar stacked behind the bar a hoop closes on:** no bend around the first bar. The tie turns the corner, runs flat past two bars, then bends 45 degrees toward the core. The hook extension leaves the bundle diagonally into the core, 135 degrees from the leg the tie arrived on, and clears every bar of the bundle.
 
 Where bar positions are closer than about 110 mm, a hook extension leaving a corner bundle can reach the bundle at the next position. The drawing shows that overlap as it is; check such sections for congestion.
 

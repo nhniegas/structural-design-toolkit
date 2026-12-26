@@ -1217,14 +1217,16 @@ def test_reports_without_layout_data_still_draw():
 
 @pytest.mark.parametrize("count", [3, 4])
 def test_bundle_of_three_or_four_gets_a_flat_run_before_the_hook(count):
-    """The tie turns sharply, runs flat across the two outer bars, then bends 45
+    """The tie turns the corner, runs flat across the two outer bars, then bends 45
     degrees toward the core, so the extension leaves the bundle diagonally."""
     points = col_schedule._crosstie_end_points(
         bar=(100.0, 50.0), count=count, outward=(0.0, -1.0), toward_tail=(1.0, 0.0),
-        bar_diameter=20.0, bend_radius=15.0, tail_length=75.0,
+        bar_diameter=20.0, tie_diameter=10.0, bend_radius=25.0, tail_length=75.0,
     )
-    corner, flat_end = points[0], points[1]
-    assert corner == pytest.approx((75.0, 35.0))    # beside the first bar, at the outer face
+    steps = CODE.drawing.arc_steps
+    start, corner_end, flat_end = points[0], points[steps], points[steps + 1]
+    assert start == pytest.approx((65.0, 60.0))      # one bend beside the first bar (at x = 90)
+    assert corner_end == pytest.approx((90.0, 35.0))  # over the first bar, at the outer face
     assert flat_end == pytest.approx((110.0, 35.0))  # past the second bar, same level: flat
     tip, before_tip = points[-1], points[-2]
     heading = math.degrees(math.atan2(tip[1] - before_tip[1], tip[0] - before_tip[0]))
@@ -1235,17 +1237,52 @@ def test_bundle_of_three_or_four_gets_a_flat_run_before_the_hook(count):
 def test_single_bar_keeps_the_normal_hook():
     points = col_schedule._crosstie_end_points(
         bar=(100.0, 50.0), count=1, outward=(0.0, -1.0), toward_tail=(1.0, 0.0),
-        bar_diameter=20.0, bend_radius=15.0, tail_length=75.0,
+        bar_diameter=20.0, tie_diameter=10.0, bend_radius=25.0, tail_length=75.0,
     )
-    assert points[0] == pytest.approx((85.0, 50.0))  # shaft beside the bar, no flat run
-    assert all(math.dist(point, (100.0, 50.0)) == pytest.approx(15.0) for point in points[:-1])
+    assert points[0] == pytest.approx((75.0, 60.0))  # shaft beside the bar, no flat run
+    assert all(math.dist(point, (100.0, 60.0)) == pytest.approx(25.0) for point in points[:-1])
+    assert min(y for _, y in points) == pytest.approx(35.0)  # the bar touches it at the face
+
+
+def test_ties_have_the_least_bend_of_the_code():
+    """NSCP Table 425.3.2 (ACI 25.3.2): inside diameter 4 db for 10 to 16 mm ties, 6 db for 20 to 25 mm."""
+    inside = lambda main, tie: 2.0 * col_schedule._tie_bend_radius(main, tie) - tie
+    assert [inside(20.0, tie) for tie in (10.0, 12.0, 16.0, 20.0, 25.0)] == [40.0, 48.0, 64.0, 120.0, 150.0]
+    assert inside(58.0, 12.0) == 58.0  # a bar larger than the bend sets it
+
+
+@pytest.mark.parametrize("style", col_schedule.INNER_TIE_STYLES)
+def test_every_bend_of_a_section_is_that_wide(style):
+    """Three points in a row on a bend give its radius: none is under the least one."""
+    engine = build_rect_column(700.0, 700.0, dmain=25.0, dties=12.0, is_smrf=True)
+    for bundle in (1, 3):
+        layout = next(l for l in col_layouts._enumerate_column_bar_layouts(engine, 200)
+                      if max(c for *_, c in l) == bundle and len(l) >= 12)
+        ties, _, _ = _section_parts(layout, 700.0, 700.0, 25.0, 12.0, 40.0, style)
+        for tie in ties:
+            path = [p for k, p in enumerate(tie.path) if not k or math.dist(p, tie.path[k - 1]) > 1e-6]
+            for a, b, c in zip(path, path[1:], path[2:]):
+                twice_area = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+                if twice_area > 1e-6:
+                    radius = math.dist(a, b) * math.dist(b, c) * math.dist(a, c) / (2.0 * twice_area)
+                    assert radius >= 30.0 - 1e-6  # 48 / 2 + 12 / 2
+
+
+def test_a_corner_bar_rests_on_the_bend():
+    """HAND CALC: 25 mm bar, 12 mm tie: (24 - 12.5)(1 - 1/sqrt 2) = 3.37 mm in from each face."""
+    seat = col_schedule._corner_bar_seat(25.0, 12.0)
+    assert seat == pytest.approx(3.368, abs=1e-3)
+    bar, centre = 12.5 + seat, 24.0  # from the inside of the legs
+    assert (centre - bar) * math.sqrt(2.0) + 12.5 == pytest.approx(24.0)  # touches the inside of the bend
+    assert col_schedule._corner_bar_seat(58.0, 12.0) == 0.0
 
 
 def _section_parts(layout, width, depth, dmain, dties, cover, style):
     """Tie bodies and bar circles of one drawn section, at 1:1."""
     from shapely.geometry import LineString, Point
 
-    sites = col_schedule._rect_bar_sites(layout, style)
+    seat = col_schedule._corner_bar_seat(dmain, dties)
+    sites = col_schedule._rect_bar_sites(layout, style, seat)
     hook_corner = min((s for s in sites if s.is_corner), key=lambda s: (s.x, -s.y))
     ties = col_schedule._hoop_tie_bars(
         0.0, 0.0, width, depth, cover, dmain, dties, 1.0, hook_corner_count=hook_corner.count

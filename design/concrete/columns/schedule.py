@@ -5,7 +5,7 @@ import os
 import re
 import pandas as pd
 import ezdxf
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from design.criteria.code_config import CODE
 from utilities.ordering import natural_key
 from shapely.geometry import LineString
@@ -175,6 +175,30 @@ def _hook_tail_length_dxf(tie_bar_diameter: float) -> float:
     return max(cfg.hook_tail_bar_multiple * tie_bar_diameter, cfg.hook_tail_min)
 
 
+def _tie_bend_radius(main_bar_diameter: float, tie_bar_diameter: float) -> float:
+    """Radius of the tie's centreline in a bend, in millimetres.
+
+    The inside diameter is the least one of NSCP Table 425.3.2 (ACI 25.3.2), or
+    that of the main bar when the bar is larger than the bend.
+    """
+    cfg = CODE.drawing
+    small = tie_bar_diameter <= cfg.tie_bend_small_max
+    least = (cfg.tie_bend_small if small else cfg.tie_bend_large) * tie_bar_diameter
+    return (max(least, main_bar_diameter) + tie_bar_diameter) / 2.0
+
+
+def _corner_bar_seat(main_bar_diameter: float, tie_bar_diameter: float) -> float:
+    """How far a corner bar sits from its layout position, along each face, in millimetres.
+
+    The layout has the bar against both legs of the hoop. A bend wider than the
+    bar does not let it go there: it rests on the bend, a little further in.
+    """
+    play = _tie_bend_radius(main_bar_diameter, tie_bar_diameter) - (
+        main_bar_diameter + tie_bar_diameter
+    ) / 2.0
+    return play * (1.0 - 1.0 / math.sqrt(2.0))
+
+
 def _hook_points_dxf(
     end: tuple[float, float],
     direction: tuple[float, float],
@@ -243,10 +267,15 @@ def _arc_points_dxf(
 #
 # A tie cannot be bent around a bundle with a normal bend when another bar of
 # the bundle lies in the way (bundles of 3 or 4, or a second bar stacked behind
-# the bar a hoop closes on). There the tie turns with a sharp corner, runs flat
-# along two bars, and then bends 45 degrees toward the core. The hook extension
+# the bar a hoop closes on). There the tie turns the corner, runs flat along
+# two bars, and then bends 45 degrees toward the core. The hook extension
 # leaves the bundle diagonally into the core, 135 degrees from the leg the tie
 # arrived on, and clears every bar of the bundle.
+#
+# Every bend has the least inside diameter of NSCP Table 425.3.2 (ACI 25.3.2),
+# which is usually wider than the bar in it. The bar then touches the bend at the
+# face, the leg beside it runs clear of it, and a corner bar rests on the diagonal
+# of the bend (_corner_bar_seat). The design keeps its own bar positions.
 # ---------------------------------------------------------------------------
 BUNDLE_FLAT_HOOK_MIN = 3  # bars in a bundle from which the flat-run hook is used
 
@@ -263,6 +292,7 @@ class BarSite:
     ``shaft_side`` is +1 or -1 along ``along``: the side of the position on
     which the tie shaft (or inner-hoop leg) passes. ``centred_third`` places the
     third bar of a 3-bar bundle between the other two instead of behind one.
+    ``seat`` moves the bars of a corner that far in from both faces, onto the bend.
     """
 
     x: float
@@ -273,12 +303,17 @@ class BarSite:
     is_corner: bool = False
     shaft_side: float = -1.0
     centred_third: bool = False
+    seat: float = 0.0
 
 
 def _bundle_bar_offsets(site: BarSite, bar_diameter: float) -> list[tuple[float, float]]:
     """Offsets of every bar of a bundle from its layout position (bars touch)."""
-    d = bar_diameter
     (tx, ty), (nx, ny) = site.along, site.inward
+    if site.seat:
+        in_x, in_y = site.seat * (tx + nx), site.seat * (ty + ny)
+        unmoved = _bundle_bar_offsets(replace(site, seat=0.0), bar_diameter)
+        return [(x + in_x, y + in_y) for x, y in unmoved]
+    d = bar_diameter
     if site.count == 1:
         return [(0.0, 0.0)]
     if site.count > 4:
@@ -346,9 +381,14 @@ def _shaft_sides(coordinates: list[float], inner_tie_style: str) -> dict[float, 
 
 
 def _rect_bar_sites(
-    layout: list[tuple[float, float, int]], inner_tie_style: str = "crossties"
+    layout: list[tuple[float, float, int]],
+    inner_tie_style: str = "crossties",
+    corner_seat: float = 0.0,
 ) -> list[BarSite]:
-    """Describe every position of a rectangular layout for drawing bars and ties."""
+    """Describe every position of a rectangular layout for drawing bars and ties.
+
+    ``corner_seat`` is that of ``_corner_bar_seat``, for the bars as they are drawn.
+    """
     if inner_tie_style not in INNER_TIE_STYLES:
         raise ValueError(f"inner_tie_style must be one of {INNER_TIE_STYLES}.")
     points = [(round(x, 4), round(y, 4)) for x, y, _ in layout]
@@ -364,7 +404,9 @@ def _rect_bar_sites(
         inward_x = (1.0, 0.0) if x == x_min else (-1.0, 0.0)
         inward_y = (0.0, 1.0) if y == y_min else (0.0, -1.0)
         if on_x_face and on_y_face:
-            sites.append(BarSite(x, y, count, inward_x, inward_y, is_corner=True))
+            sites.append(
+                BarSite(x, y, count, inward_x, inward_y, is_corner=True, seat=corner_seat)
+            )
         elif on_y_face:  # bottom or top face: ties run vertically
             sites.append(
                 BarSite(x, y, count, (1.0, 0.0), inward_y, shaft_side=x_sides.get(x, -1.0))
@@ -388,12 +430,13 @@ def _circular_bar_sites(layout: list[tuple[float, float, int]]) -> list[BarSite]
 
 
 def _rect_hoop_bars(
-    c_left: float,
-    c_bottom: float,
-    c_right: float,
-    c_top: float,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
     radius: float,
     tail_length: float,
+    hook_bar: tuple[float, float],
     bar_pitch: float,
     neighbours: tuple[bool, bool, bool],
     left_level: float,
@@ -402,31 +445,31 @@ def _rect_hoop_bars(
 ) -> list[TieBar]:
     """Describe a closed rectangular hoop as two stacked legs closing at the top-left.
 
-    ``c_*`` are the centres of the four corner bars; the hoop centreline runs one
-    bend radius outside them. Both hook ends are at the top-left corner. The leg
+    ``x0, y0, x1, y1`` are the centrelines of its four legs and ``radius`` that of
+    its bends. Both hook ends are at the top-left corner, around ``hook_bar``. The leg
     that arrives from the RIGHT (along the top, then around the hoop) is laid
     last, so it lies on top of the leg that comes up the LEFT side.
 
     ``neighbours`` tells which other bars of the bundle touch the top-left corner
     bar: ``(beside it along the top, below it along the left side, diagonal)``,
     each one ``bar_pitch`` away. A hook end whose normal bend would run into a
-    neighbour instead turns the corner sharply, runs flat past two bars, and then
+    neighbour instead turns the corner, runs flat past two bars, and then
     bends 45 degrees into the core (see the notes above ``BUNDLE_FLAT_HOOK_MIN``).
     """
-    x0, y0 = c_left - radius, c_bottom - radius
-    x1, y1 = c_right + radius, c_top + radius
+    c_left, c_bottom = x0 + radius, y0 + radius  # the centres of the bends
+    c_right, c_top = x1 - radius, y1 - radius
     hook_angle = CODE.drawing.hook_angle_degrees
     beside, below, _ = neighbours
-    flat_turn = hook_angle - 90.0  # the sharp corner already turned 90 degrees
-    corner = (x0, y1)  # sharp corner used by the flat-run ends
+    flat_turn = hook_angle - 90.0  # the corner already turned 90 degrees
+    corner = _arc_points_dxf((c_left, c_top), radius, 180.0, 90.0)  # of the flat-run ends
 
     if below:
         # Leg from the right: turns down the left side past two bars, then bends.
-        down_end = (x0, c_top - bar_pitch)
+        down_end = (x0, min(hook_bar[1] - bar_pitch, c_top))
         right_hook = _hook_points_dxf(
             down_end, (0.0, -1.0), flat_turn, 1, radius, tail_length
         )
-        right_head = [*reversed(right_hook), down_end, corner]
+        right_head = [*reversed(right_hook), down_end, *corner]
     else:
         # Leg from the right: along the top edge, hooks back around the corner bar.
         right_start = (c_left, y1)
@@ -437,11 +480,11 @@ def _rect_hoop_bars(
 
     if beside:
         # Leg from the left: turns along the top past two bars, then bends.
-        across_end = (c_left + bar_pitch, y1)
+        across_end = (max(hook_bar[0] + bar_pitch, c_left), y1)
         left_hook = _hook_points_dxf(
             across_end, (1.0, 0.0), flat_turn, -1, radius, tail_length
         )
-        left_tail = [corner, across_end, *left_hook]
+        left_tail = [*corner, across_end, *left_hook]
     else:
         # Leg from the left: up the left side, hooks around the corner bar.
         left_end = (x0, c_top)
@@ -512,16 +555,21 @@ def _hoop_tie_bars(
     else:
         neighbours = (False, False, False)
     thickness = tie_bar_diameter * scale
-    radius = (main_bar_diameter + tie_bar_diameter) / 2.0 * scale
+    radius = _tie_bend_radius(main_bar_diameter, tie_bar_diameter) * scale
     tail_length = _hook_tail_length_dxf(tie_bar_diameter) * scale
     inset = cover * scale + thickness / 2.0
+    bar_inset = inset + scale * (
+        (main_bar_diameter + tie_bar_diameter) / 2.0
+        + _corner_bar_seat(main_bar_diameter, tie_bar_diameter)
+    )
     return _rect_hoop_bars(
-        left + inset + radius,
-        bottom + inset + radius,
-        right - inset - radius,
-        top - inset - radius,
+        left + inset,
+        bottom + inset,
+        right - inset,
+        top - inset,
         radius,
         tail_length,
+        (left + bar_inset, top - bar_inset),
         main_bar_diameter * scale,
         neighbours,
         LEVEL_HOOP_LEFT_LEG,
@@ -536,6 +584,7 @@ def _crosstie_end_points(
     outward: tuple[float, float],
     toward_tail: tuple[float, float],
     bar_diameter: float,
+    tie_diameter: float,
     bend_radius: float,
     tail_length: float,
 ) -> list[tuple[float, float]]:
@@ -543,16 +592,20 @@ def _crosstie_end_points(
 
     ``outward`` points from the core to the face; ``toward_tail`` points along
     the face to the side the hook curls to (the shaft is on the other side).
+    ``bend_radius`` is that of the centreline (``_tie_bend_radius``).
     A single bar, or two bars stacked inward, get the normal hook around the bar
-    against the face. A bundle of three or four gets a sharp corner, a flat run
+    against the face. A bundle of three or four gets a corner, a flat run
     across its two outer bars, then a 45-degree bend toward the core, so the
     extension leaves the bundle diagonally, away from the shaft.
     """
     hook_angle = CODE.drawing.hook_angle_degrees
+    # the bar touches the bend at the face, so a wider bend has its centre further in
+    level = (bar_diameter + tie_diameter) / 2.0  # from the bar to the tie outside it
+    depth = bend_radius - level
     if count < BUNDLE_FLAT_HOOK_MIN:
         end = (
-            bar[0] - bend_radius * toward_tail[0],
-            bar[1] - bend_radius * toward_tail[1],
+            bar[0] - depth * outward[0] - bend_radius * toward_tail[0],
+            bar[1] - depth * outward[1] - bend_radius * toward_tail[1],
         )
         normal = (-outward[1], outward[0])
         side = 1 if toward_tail[0] * normal[0] + toward_tail[1] * normal[1] > 0 else -1
@@ -564,18 +617,22 @@ def _crosstie_end_points(
     half = bar_diameter / 2.0
     first = (bar[0] - half * toward_tail[0], bar[1] - half * toward_tail[1])
     second = (bar[0] + half * toward_tail[0], bar[1] + half * toward_tail[1])
-    corner = (
-        first[0] - bend_radius * toward_tail[0] + bend_radius * outward[0],
-        first[1] - bend_radius * toward_tail[1] + bend_radius * outward[1],
-    )
-    flat_end = (
-        second[0] + bend_radius * outward[0],
-        second[1] + bend_radius * outward[1],
-    )
+    center = (first[0] - depth * outward[0], first[1] - depth * outward[1])
+    corner = []  # a quarter turn, from the shaft beside the first bar to the face
+    for step in range(CODE.drawing.arc_steps + 1):
+        angle = math.pi / 2.0 * step / CODE.drawing.arc_steps
+        beside, over = -math.cos(angle) * bend_radius, math.sin(angle) * bend_radius
+        corner.append(
+            (
+                center[0] + beside * toward_tail[0] + over * outward[0],
+                center[1] + beside * toward_tail[1] + over * outward[1],
+            )
+        )
+    flat_end = (second[0] + level * outward[0], second[1] + level * outward[1])
     normal = (-toward_tail[1], toward_tail[0])
     side = 1 if -(outward[0] * normal[0] + outward[1] * normal[1]) > 0 else -1
     return [
-        corner,
+        *corner,
         flat_end,
         *_hook_points_dxf(
             flat_end, toward_tail, hook_angle - 90.0, side, bend_radius, tail_length
@@ -606,7 +663,8 @@ def _crosstie_bars(
     y_min, y_max = min(y for _, y in points), max(y for _, y in points)
     vertical_xs, horizontal_ys = _interior_tie_coordinates(points)
     bar_diameter = main_bar_diameter * scale
-    bend_radius = (main_bar_diameter + tie_bar_diameter) / 2.0 * scale
+    face = (main_bar_diameter + tie_bar_diameter) / 2.0 * scale  # a bar to the leg on it
+    bend_radius = _tie_bend_radius(main_bar_diameter, tie_bar_diameter) * scale
     tail_length = _hook_tail_length_dxf(tie_bar_diameter) * scale
 
     def to_drawing(x: float, y: float) -> tuple[float, float]:
@@ -632,6 +690,7 @@ def _crosstie_bars(
                     outward,
                     toward_tail,
                     bar_diameter,
+                    tie_bar_diameter * scale,
                     bend_radius,
                     tail_length,
                 )
@@ -671,19 +730,22 @@ def _crosstie_bars(
                 c_left = to_drawing(low, y_min)[0] - outer_shift(sites[(low, y_min)])
                 c_right = to_drawing(high, y_min)[0] + outer_shift(sites[(high, y_min)])
                 c_bottom, c_top = to_drawing(low, y_min)[1], to_drawing(low, y_max)[1]
+                beside, over = bend_radius, face  # the legs clear the bars, the ends touch them
             else:
                 hook_site = sites[(x_min, high)]
                 c_bottom = to_drawing(x_min, low)[1] - outer_shift(sites[(x_min, low)])
                 c_top = to_drawing(x_min, high)[1] + outer_shift(sites[(x_min, high)])
                 c_left, c_right = to_drawing(x_min, low)[0], to_drawing(x_max, low)[0]
+                beside, over = face, bend_radius
             bars.extend(
                 _rect_hoop_bars(
-                    c_left,
-                    c_bottom,
-                    c_right,
-                    c_top,
+                    c_left - beside,
+                    c_bottom - over,
+                    c_right + beside,
+                    c_top + over,
                     bend_radius,
                     tail_length,
+                    (c_left, c_top),
                     bar_diameter,
                     _hook_corner_neighbours(hook_site, vertical),
                     level,
@@ -807,7 +869,8 @@ def _draw_column_section(
         sites = _circular_bar_sites(layout)
         origin = center
     else:
-        sites = _rect_bar_sites(layout, inner_tie_style)
+        seat = _corner_bar_seat(main_bar_diameter, tie_bar_diameter)
+        sites = _rect_bar_sites(layout, inner_tie_style, seat)
         origin = (left, bottom)
         hook_corner = min(
             (site for site in sites if site.is_corner),
