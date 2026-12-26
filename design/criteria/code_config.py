@@ -341,6 +341,10 @@ class DetailingDrawingConfig:
     hook_angle_degrees: float = 135.0  # seismic hook                            ACI 25.3.2
     hook_tail_bar_multiple: float = 6.0  # 6 db                                  ACI 25.3.2
     hook_tail_min: float = 75.0  # mm                                            ACI 25.3.2
+    # least inside bend diameter of a stirrup, tie or hoop, in its own diameters  NSCP Table 425.3.2 (ACI 25.3.2)
+    tie_bend_small: float = 4.0  # 10 to 16 mm
+    tie_bend_large: float = 6.0  # 20 to 25 mm
+    tie_bend_small_max: float = 16.0  # mm, the largest of the small ties
     arc_steps: int = 12  # segments per bend arc
     first_hoop_offset: float = 50.0  # mm, first hoop from support face
     column_joint_tie_spacing: float = 100.0  # mm, "JOINT REIN." row
