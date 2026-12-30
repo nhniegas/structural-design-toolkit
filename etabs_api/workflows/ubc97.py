@@ -61,6 +61,12 @@ def seismic_coefficients(
     return ca, cv
 
 
+def other_ca_of_ubc(zone_factor: float, soil_type: str) -> float | None:
+    """The Ca of UBC 97, which ETABS takes "Per Code", before Na, for a site where NSCP
+    Table 208-7 prints another value; None where the two tables agree."""
+    return _SEISMIC.ubc_ca.get((str(soil_type).strip().upper(), round(float(zone_factor), 3)))
+
+
 def sites_of_coefficients(ca: float, cv: float, tolerance: float = 0.005
                           ) -> list[tuple[float, str, float, float]]:
     """The sites whose Ca and Cv are the given ones: [(Z, soil, Na, Nv)].
@@ -69,8 +75,29 @@ def sites_of_coefficients(ca: float, cv: float, tolerance: float = 0.005
     found again from Tables 208-7 and 208-8: every zone and soil profile, and
     in zone 4 every source type and distance (the near-source factors of one
     source at one distance must give both values). A pair that no site gives
-    returns an empty list; one that several give returns each of them.
+    returns an empty list; one that several give returns each of them. A pair
+    that only UBC 97 gives (0.36 Na on soil SE) belongs to its site too.
     """
+    return (_sites(ca, cv, lambda zone, soil: None, tolerance)
+            or _sites(ca, cv, lambda zone, soil: other_ca_of_ubc(zone, soil) or 0.0, tolerance))
+
+
+def nscp_ca_of_typed(ca: float, cv: float) -> tuple[str, float] | None:
+    """(soil, Ca of NSCP) when typed Ca and Cv are those of UBC 97 on a site where NSCP
+    Table 208-7 has another Ca; None when a site of NSCP gives them, or no site at all."""
+    if _sites(ca, cv, lambda zone, soil: None):
+        return None
+    sites = _sites(ca, cv, lambda zone, soil: other_ca_of_ubc(zone, soil) or 0.0)
+    if not sites:
+        return None
+    zone, soil, na, _ = sites[0]
+    return soil, _SEISMIC.ca[soil][ZONE_FACTORS.index(zone)] * na
+
+
+def _sites(ca: float, cv: float, other_ca, tolerance: float = 0.005
+           ) -> list[tuple[float, str, float, float]]:
+    """``sites_of_coefficients`` with Ca of Table 208-7, or with ``other_ca(zone, soil)``
+    where that gives a number (0 leaves the site out)."""
     found: dict[tuple, tuple[float, str, float, float]] = {}
 
     def close(a: float, b: float) -> bool:
@@ -79,7 +106,9 @@ def sites_of_coefficients(ca: float, cv: float, tolerance: float = 0.005
     for index, zone in enumerate(ZONE_FACTORS):
         zone4 = abs(zone - _SEISMIC.zone4_factor) < 1e-9
         for soil in SOIL_TYPES:
-            base_ca, base_cv = _SEISMIC.ca[soil][index], _SEISMIC.cv[soil][index]
+            other = other_ca(zone, soil)
+            base_ca = _SEISMIC.ca[soil][index] if other is None else other
+            base_cv = _SEISMIC.cv[soil][index]
             if not base_ca or not base_cv:
                 continue
             factors = [(1.0, 1.0)]

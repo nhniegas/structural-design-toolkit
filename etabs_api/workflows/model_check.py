@@ -446,6 +446,16 @@ def nscp_coefficient(ca: float, cv: float, importance: float, r: float, period: 
     return value
 
 
+def nscp_ca(ca: float, cv: float) -> float:
+    """The Ca of NSCP for the Ca and Cv a pattern has. It is another one only on soil SE in zone 4
+    with the value of UBC 97, which ``check_seismic`` fails: the base shear and Ev that go with
+    that Ca are too low as well."""
+    from etabs_api.workflows.ubc97 import nscp_ca_of_typed
+
+    found = nscp_ca_of_typed(ca, cv)
+    return ca if found is None else found[1]
+
+
 def method_a_period(ct_ft: float, height_mm: float) -> float:
     """NSCP Eq. 208-12, TA = Ct hn^(3/4), with Ct in ft units as ETABS has it."""
     return ct_ft * (height_mm / FT) ** SEIS.period_exponent
@@ -545,7 +555,12 @@ def story_range_findings(d: ModelData, group: str, rows: pd.DataFrame, bottom: s
 
 def check_seismic(d: ModelData, settings: dict | None = None) -> list[Finding]:
     from etabs_api.workflows.model_setup import lateral_story_range
-    from etabs_api.workflows.ubc97 import near_source_factors, seismic_coefficients
+    from etabs_api.workflows.ubc97 import (
+        near_source_factors,
+        nscp_ca_of_typed,
+        other_ca_of_ubc,
+        seismic_coefficients,
+    )
 
     out = []
     names = [n for n, _ in d.stories]
@@ -619,13 +634,23 @@ def check_seismic(d: ModelData, settings: dict | None = None) -> list[Finding]:
         # Ca, Cv, Na, Nv of every strength pattern, whether per code or typed in.
         # "Per Code" patterns show placeholder Ca, Cv until ETABS analyses the model.
         per_code = str(r.get("CoeffOpt", "")).startswith("Per Code")
+        ubc_ca = other_ca_of_ubc(z, soil) if per_code and has_site else None
+        if ubc_ca is not None:
+            nscp_ca = seismic_coefficients(z, soil, "C", 15.0)[0]       # Na = 1
+            values = (f"Ca {expected[0]:.3f} and Cv {expected[1]:.3f}" if expected is not None
+                      else "the Ca and Cv of NSCP")
+            out.append(Finding("Seismic", FAIL,
+                               f"Soil {soil}, Z {z:g}, with \"Per Code\" coefficients: ETABS takes "
+                               f"Ca = {ubc_ca:g} Na (UBC 97), NSCP has {nscp_ca:g} Na - set these "
+                               f"patterns to \"User Defined\" with {values}", "NSCP Table 208-7"))
         if expected is not None and per_code and not d.analysed:
-            out.append(Finding("Seismic", INFO,
-                               f"Ca {expected[0]:.3f}, Cv {expected[1]:.3f} per code (soil {soil}, "
-                               f"Z {z:g}, source {source} at {distance:g} km, Na {na:.2f}, Nv "
-                               f"{nv:.2f}); ETABS works them out when it analyses the model "
-                               "(the table shows placeholders until then)",
-                               "NSCP Tables 208-5 to 208-8"))
+            if ubc_ca is None:      # otherwise ETABS will not work out these values
+                out.append(Finding("Seismic", INFO,
+                                   f"Ca {expected[0]:.3f}, Cv {expected[1]:.3f} per code (soil "
+                                   f"{soil}, Z {z:g}, source {source} at {distance:g} km, Na "
+                                   f"{na:.2f}, Nv {nv:.2f}); ETABS works them out when it analyses "
+                                   "the model (the table shows placeholders until then)",
+                                   "NSCP Tables 208-5 to 208-8"))
         elif str(r.get("CoeffOpt", "")).startswith("User"):
             # typed Ca, Cv: ETABS ignores the soil and source fields, so the values
             # must agree with the response spectrum function (static = dynamic)
@@ -643,6 +668,14 @@ def check_seismic(d: ModelData, settings: dict | None = None) -> list[Finding]:
                                  f"{_num(spectrum['Ca']):g}, Cv {_num(spectrum['Cv']):g})"
                                  if spectrum is not None else "")),
                                "NSCP Tables 208-7, 208-8"))
+            for ca, cv in typed:        # as sdt setup typed them before v0.21.4
+                nscp = nscp_ca_of_typed(ca, cv)
+                if nscp is not None:
+                    out.append(Finding("Seismic", FAIL,
+                                       f"Ca {ca:g} with Cv {cv:g} is the value of UBC 97 for soil "
+                                       f"{nscp[0]} in zone 4: NSCP has Ca {nscp[1]:.3f} there. Type it "
+                                       "in the seismic patterns and in the spectrum function",
+                                       "NSCP Table 208-7"))
             if expected is not None and any(
                     abs(ca - expected[0]) > COEFF_TOLERANCE or abs(cv - expected[1]) >
                     COEFF_TOLERANCE for ca, cv in typed):
@@ -656,13 +689,14 @@ def check_seismic(d: ModelData, settings: dict | None = None) -> list[Finding]:
                           for _, x in strength.iterrows()
                           if abs(_num(x["Ca"]) - expected[0]) > COEFF_TOLERANCE
                           or abs(_num(x["Cv"]) - expected[1]) > COEFF_TOLERANCE})
-            out.append(Finding("Seismic", WARN if bad else OK,
-                               f"Ca, Cv differ from NSCP {expected[0]:.3f}, {expected[1]:.3f} "
-                               f"(soil {soil}, Z {z:g}, source {source} at {distance:g} km, "
-                               f"Na {na:.2f}, Nv {nv:.2f}): " + ", ".join(bad) if bad else
-                               f"Ca {expected[0]:.3f}, Cv {expected[1]:.3f} (soil {soil}, Z {z:g}, "
-                               f"source {source} at {distance:g} km, Na {na:.2f}, Nv {nv:.2f}).",
-                               "NSCP Tables 208-5 to 208-8"))
+            if ubc_ca is None:      # otherwise told above
+                out.append(Finding("Seismic", WARN if bad else OK,
+                                   f"Ca, Cv differ from NSCP {expected[0]:.3f}, {expected[1]:.3f} "
+                                   f"(soil {soil}, Z {z:g}, source {source} at {distance:g} km, "
+                                   f"Na {na:.2f}, Nv {nv:.2f}): " + ", ".join(bad) if bad else
+                                   f"Ca {expected[0]:.3f}, Cv {expected[1]:.3f} (soil {soil}, "
+                                   f"Z {z:g}, source {source} at {distance:g} km, Na {na:.2f}, "
+                                   f"Nv {nv:.2f}).", "NSCP Tables 208-5 to 208-8"))
             if zone4 and na > SEIS.na_cap:
                 out.append(Finding("Seismic", INFO, f"Na {na:.2f} > {SEIS.na_cap:g}: NSCP lets "
                                    f"Na be capped at {SEIS.na_cap:g} for soil SA to SD, rho 1.0, "
@@ -839,7 +873,8 @@ def _check_static_results(d: ModelData, seismic: pd.DataFrame, bottom: str) -> l
             if any(s[0] >= SEIS.zone4_factor for s in
                    sites_of_coefficients(_num(r["Ca"]), _num(r["Cv"]))):
                 z, nv = SEIS.zone4_factor, 1.0   # what ETABS applies; the finding above has the Nv
-        want = nscp_coefficient(_num(r["Ca"]), _num(r["Cv"]), _num(r["I"]), _num(r["R"]),
+        ca = nscp_ca(_num(r["Ca"]), _num(r["Cv"]))
+        want = nscp_coefficient(ca, _num(r["Cv"]), _num(r["I"]), _num(r["R"]),
                                 period, z, nv, drift)
         good = abs(used - want) <= COEFF_TOLERANCE * want
         out.append(Finding("Seismic", OK if good else FAIL,
@@ -849,7 +884,7 @@ def _check_static_results(d: ModelData, seismic: pd.DataFrame, bottom: str) -> l
                             if drift else ""),
                            "NSCP 208.6.5.2" if drift else "NSCP 208.5.2.1 Eq. 208-8 to 208-11",
                            equation=f"{name}: " + base_shear_equation(
-                               _num(r["Ca"]), _num(r["Cv"]), _num(r["I"]), _num(r["R"]),
+                               ca, _num(r["Cv"]), _num(r["I"]), _num(r["R"]),
                                period, z, nv, drift) + f";  governs {want:.4f}"))
         ct = _num(r.get("Ct"))
         if not drift and height > 0 and ct == ct:
@@ -1056,8 +1091,8 @@ def _check_vertical_effect(d: ModelData, combos: pd.DataFrame, uls: list[str]) -
         lambda n: d.pattern_types.get(n) == SEISMIC)] if "Name" in seismic else seismic
     if strength.empty:
         return []
-    ca = _num(strength["Ca"].iloc[0])
     first = strength.iloc[0]
+    ca = nscp_ca(_num(first["Ca"]), _num(first.get("Cv")))
     if str(first.get("CoeffOpt", "")).startswith("Per Code") and not d.analysed:
         # the table holds placeholders until analysis: use the code value
         from etabs_api.workflows.ubc97 import seismic_coefficients

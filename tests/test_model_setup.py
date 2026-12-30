@@ -37,9 +37,10 @@ def test_near_source_factors_are_constant_outside_the_table():
 
 
 def test_coefficients_match_the_test_model():
-    """ETABS, zone 4, SE, source A at 8.9 km: Ca = 0.37584, Cv = 1.23648."""
+    """Zone 4, SE, source A at 8.9 km: Ca = 0.44 Na of NSCP Table 208-7 (ETABS, by UBC 97,
+    0.36 Na = 0.37584), Cv = 1.23648 in both."""
     ca, cv = ubc97.seismic_coefficients(0.4, "SE", "A", 8.9)
-    assert ca == pytest.approx(0.37584)
+    assert ca == pytest.approx(0.44 * 1.044)
     assert cv == pytest.approx(1.23648)
 
 
@@ -280,9 +281,9 @@ def test_planned_setup_touches_no_etabs_and_reports_the_definitions():
     report = result.report(heading_level=2)
     assert "Planned only" in report
     assert "## Seismic parameters (UBC 97)" in report
-    assert "| Ca | 0.3758 |" in report and "| Cv | 1.2365 |" in report
+    assert "| Ca | 0.4594 |" in report and "| Cv | 1.2365 |" in report
     assert "| ELEVATOR DEAD | Super Dead | 0 |" in report
-    assert "| ULS 107 (1.2 + Ev) DL + f LL + 1.0 E | 1.39 | Yes |" in report
+    assert "| ULS 107 (1.2 + Ev) DL + f LL + 1.0 E | 1.43 | Yes |" in report
     assert report.count("ULS 107") == 1          # one row for the sixteen directions
 
 
@@ -632,3 +633,35 @@ def test_the_models_own_patterns_get_a_role(monkeypatch):
     # the strength combinations carry the model's own dead and live patterns
     combo = {c.name: c for c in ms.combinations(settings)}["ULS 101 1.2 DL + 1.6 LL + 0.5 Lr"]
     assert dict(combo.cases)["Dead"] == 1.2 and dict(combo.cases)["Live"] == 1.6
+
+
+def test_soft_soil_in_zone_4_stays_on_the_nscp_coefficients():
+    """NSCP Table 208-7 prints 0.44 Na for SE; ETABS "Per Code" would take 0.36 Na of UBC 97."""
+    from etabs_api.workflows.ubc97 import (
+        other_ca_of_ubc,
+        seismic_coefficients,
+        sites_of_coefficients,
+    )
+
+    assert seismic_coefficients(0.4, "SE", "B", 15.0)[0] == pytest.approx(0.44)
+    assert other_ca_of_ubc(0.4, "SE") == 0.36
+    assert other_ca_of_ubc(0.4, "SD") is None and other_ca_of_ubc(0.2, "SE") is None
+    # a model with the UBC value typed in still belongs to its site, with its Nv
+    assert [(s[1], s[3]) for s in sites_of_coefficients(0.36, 0.96)] == [("SE", 1.0)]
+    assert [(s[1], s[3]) for s in sites_of_coefficients(0.44, 0.96)] == [("SE", 1.0)]
+    log = ms.SetupLog()
+    settings = ms.merge_settings({"seismic": {"soil_type": "SE"}})
+    assert ms.make_seismic_per_code(None, "x.EDB", settings, log) is False   # ETABS is not touched
+    assert not log.problems and "0.44 Na" in log.notes[0]
+
+
+def test_a_table_edit_moves_soft_soil_from_the_ca_of_etabs_to_that_of_nscp():
+    """"Per Code" on SE: ETABS had 0.36 Na; what is written is 0.44 Na, and it is said."""
+    fields = ["Name", "CoeffOpt", "SoilType", "Z", "Ca", "Cv", "SourceType", "SourceDist"]
+    soft = [["EQXPE", "Per Code", "SE", "0.4", "0.36", "0.96", "B", "15"]]
+    stiff = [["EQXPE", "Per Code", "SD", "0.4", "0.44", "0.64", "B", "15"]]
+    assert ms.per_code_on_other_ca(fields, soft) == ("SE", 0.36)
+    assert ms.per_code_on_other_ca(fields, stiff) is None
+    assert ms.keep_per_code_coefficients(fields, soft) == 1
+    assert float(soft[0][4]) == pytest.approx(0.44)
+    assert ms.per_code_on_other_ca(fields, soft) is None       # now "User Defined"

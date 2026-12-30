@@ -51,7 +51,7 @@ Closing any dialog cancels the run without changing the model.
 
 | Item | Rule |
 |---|---|
-| Seismic and wind patterns | Their bottom and top story follow the stories (bottom = the ground level). "Per Code" seismic patterns become "User Defined" with the same Ca and Cv, because ETABS resets their source distance when that table is written |
+| Seismic and wind patterns | Their bottom and top story follow the stories (bottom = the ground level). "Per Code" seismic patterns become "User Defined" with the same Ca and Cv, because ETABS resets their source distance when that table is written. On soil SE in zone 4 they get the Ca of NSCP, 0.44 Na, in place of the 0.36 Na of ETABS (since v0.21.4) |
 | Stories | Names and heights from the plan titles. On a model with members, the base elevation and every story height are updated in place and ETABS moves the levels above with their members; stories can only be added or removed while the model has no members |
 | Grid lines | General grid lines in the first grid system. The drawing replaces them on every run; the lines of the model's other grid systems (a rotated wing, an offset grid) are kept (since v0.7.0; before, they were rewritten into the first system) |
 | Column sections | `CR_<width>X<depth>_<concrete>_<rebar>` or `C_<diameter>_...`, created if missing, with the same rebar data as the model setup (no stiffness modifiers) |
