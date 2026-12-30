@@ -785,11 +785,13 @@ class SeismicConfig:
     nscp_zone_factors: tuple = (0.2, 0.4)  #                          NSCP Table 208-3
     ubc_zone_factors: tuple = (0.075, 0.15, 0.2, 0.3, 0.4)  #          UBC Table 16-I
     zone4_factor: float = 0.4
-    # Ca and Cv per soil, one value per UBC zone factor; zone 4 times Na / Nv
+    # Ca and Cv per soil, one value per UBC zone factor; zone 4 times Na / Nv. For SE in zone 4
+    # NSCP prints 0.44 Na where UBC 97, and with it ETABS "Per Code", has 0.36 Na.
     ca: dict = field(default_factory=lambda: {  #                      NSCP Table 208-7, UBC 16-Q
         "SA": (0.06, 0.12, 0.16, 0.24, 0.32), "SB": (0.08, 0.15, 0.20, 0.30, 0.40),
         "SC": (0.09, 0.18, 0.24, 0.33, 0.40), "SD": (0.12, 0.22, 0.28, 0.36, 0.44),
-        "SE": (0.19, 0.30, 0.34, 0.36, 0.36)})
+        "SE": (0.19, 0.30, 0.34, 0.36, 0.44)})
+    ubc_ca: dict = field(default_factory=lambda: {("SE", 0.4): 0.36})  # where UBC Table 16-Q differs
     cv: dict = field(default_factory=lambda: {  #                      NSCP Table 208-8, UBC 16-R
         "SA": (0.06, 0.12, 0.16, 0.24, 0.32), "SB": (0.08, 0.15, 0.20, 0.30, 0.40),
         "SC": (0.13, 0.25, 0.32, 0.45, 0.56), "SD": (0.18, 0.32, 0.40, 0.54, 0.64),

@@ -36,8 +36,12 @@ def _governing_row(rows: pd.DataFrame, value: str, check: str, lowest: bool = Fa
     return pool.loc[pool_values.idxmin() if lowest else pool_values.idxmax()]
 
 
-def _column_calc_member(rows: pd.DataFrame) -> MemberReport:
-    """Build the report tables of one column from its report rows (internal names)."""
+def _column_calc_member(rows: pd.DataFrame, base_moment: float | None = None,
+                        at_ground: bool = False) -> MemberReport:
+    """Build the report tables of one column from its report rows (internal names).
+
+    ``base_moment`` is the moment (kN-m) given at its footing, when there is one.
+    ``at_ground``: it starts at the ground floor (``ground_floor_columns``)."""
     first = rows.iloc[0]
     name = str(first["UniqueName"])
     circular = not is_blank(first.get("Diameter_mm")) and float(first["Diameter_mm"]) > 0
@@ -154,7 +158,11 @@ def _column_calc_member(rows: pd.DataFrame) -> MemberReport:
             shear_rows, "l" + combo + "rrrrrrrrrl",
             "Forces in kN, moments in kN-m, lu in mm. Ve = (Mpr,bot + Mpr,top) / lu (NSCP "
             "418.7.6.1.1; ACI 18.7.6.1.1): the probable moment strengths at the column ends, each "
-            "at most what the beams framing in can deliver, over the clear height.",
+            "at most what the beams framing in can deliver, over the clear height."
+            + (f" At the footing the moment is taken as at most {base_moment:g} kN-m, as given."
+               if base_moment is not None else "")
+            + (" At the bottom, the ground floor, it is the column's own: the limit by the beams "
+               "is for the joints above (ACI 318M-14 R18.7.6.1.1)." if at_ground else ""),
         ),
         ReportTable(
             "Strong column - weak beam",
@@ -434,6 +442,8 @@ def build_column_calc_report(report: pd.DataFrame, filepath: str, information: l
 
     from utilities.ordering import column_member_order
 
+    base_moments = report.attrs.get("base_moments") or {}
+    ground = set(report.attrs.get("ground_floor_columns") or ())
     report = without_attrs(report)      # sliced per column below: see without_attrs
     # the columns by mark (C2 before C10), as in the results and the schedule, also
     # for a design stored by an older version
@@ -455,7 +465,7 @@ def build_column_calc_report(report: pd.DataFrame, filepath: str, information: l
                              + _bcc_caption(rows))
     members = []
     for name, rows in report.groupby("UniqueName", sort=False):
-        member = _column_calc_member(rows)
+        member = _column_calc_member(rows, base_moments.get(str(name)), str(name) in ground)
         if name in figures:
             member.figures.append(figures[name])
             if os.path.isfile(os.path.join(folder, planes_path(figures[name][0]))):
@@ -496,5 +506,15 @@ def export_column_pdf(report: pd.DataFrame, path: str, is_smrf: bool, dmain: flo
                                  "magnification (NSCP 406.6.4.5; ACI 6.6.4.5)"
          if "Slenderness_Check" in report.columns else "Not included: the forces must hold them"),
     ]
+    if report.attrs.get("base_moments"):
+        from design.concrete.columns.options import base_moment_text
+
+        information.append(("Moment at the footing for Ve",
+                            base_moment_text(report.attrs["base_moments"])))
+    if report.attrs.get("ground_floor_columns"):
+        from design.concrete.columns.options import ground_floor_text
+
+        information.append(("Ve at the ground floor",
+                            ground_floor_text(report.attrs["ground_floor_columns"])))
     return build_column_calc_report(report, path, information, {
         "dmain": dmain, "dties": dties, "cover": cover, "is_smrf": is_smrf})

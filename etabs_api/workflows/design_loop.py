@@ -105,6 +105,7 @@ class LoopSettings:
     check_top_level: bool | str = True  # BCC, joint shear and Ve at the topmost level;
     # "joints": BCC and joint shear left out there, Ve kept
     check_foundation_level: bool = True  # BCC, joint shear and Ve at the bottom-most story
+    base_moment: float | dict | None = None  # kN-m a footing can hold (None: the column's Mpr)
     inner_tie_style: str = "crossties"  # how the column schedule draws the interior ties
     section_scale: float = 20.0  # the column schedule draws every section at 1 : this
     # {standard deflection combination: the model's combination for that role}
@@ -592,8 +593,14 @@ def _number(value) -> float | None:
     return None if math.isnan(number) else number
 
 
-def column_needs(rows: pd.DataFrame) -> set[str]:
-    """What a column's report rows say it needs: "X", "Y" (a side) or "square"."""
+def column_needs(rows: pd.DataFrame, joint_ratios: dict | None = None) -> set[str]:
+    """What a column's report rows say it needs: "X", "Y" (a side) or "square".
+
+    ``joint_ratios`` ({(end, axis): ratio}) holds the joint shear ratio with the
+    size of this column alone. The report gives the ratio of the joint, which the
+    smaller of the columns above and below it sets: the larger one is not made
+    larger for it.
+    """
     from design.criteria import dcr_targets
 
     needs: set[str] = set()
@@ -604,6 +611,9 @@ def column_needs(rows: pd.DataFrame) -> set[str]:
     for axis in ("X", "Y"):
         ratios = [_number(v) for v in rows.get(f"BCC_Ratio_{axis}", [])]
         joints = [_number(v) for v in rows.get(f"Joint_Shear_Utilization_{axis}", [])]
+        if joint_ratios and "End" in rows.columns:
+            joints = [None if ratio is None else min(ratio, joint_ratios.get((end, axis), ratio))
+                      for ratio, end in zip(joints, rows["End"].astype(str))]
         if any(r is not None and r < strong_column for r in ratios) or \
                 any(u is not None and u > joint_target + 1e-9 for u in joints):
             needs.add(axis)
@@ -703,7 +713,8 @@ def joint_min_side(settings: LoopSettings) -> float:
 
 def column_actions(report: pd.DataFrame, sections: dict[str, Section], angles: dict[str, float],
                    above: dict[str, str], grown: set[str], settings: LoopSettings,
-                   allow_shrink: bool = True, sizer=None) -> dict[str, tuple[Section, str]]:
+                   allow_shrink: bool = True, sizer=None, joint_ratios: dict | None = None
+                   ) -> dict[str, tuple[Section, str]]:
     """New sizes for the columns, then lower columns at least the size of the one above.
 
     The joint results are given per column axis: "X" for the beams along the
@@ -725,6 +736,8 @@ def column_actions(report: pd.DataFrame, sections: dict[str, Section], angles: d
     largest size tried (``sizer.why``, when the sizer keeps it): a check that
     no size passes is often one that a larger section does not help, and the
     largest size would then be the worst answer.
+
+    ``joint_ratios`` (optional, ``{column: {(end, axis): ratio}}``): see ``column_needs``.
     """
     from design.concrete.columns.report import without_attrs
 
@@ -734,7 +747,7 @@ def column_actions(report: pd.DataFrame, sections: dict[str, Section], angles: d
         section = sections.get(name)
         if section is None or section.is_beam:
             continue
-        needs = column_needs(rows)
+        needs = column_needs(rows, (joint_ratios or {}).get(name))
         if needs:
             if "square" in needs or needs == {"X", "Y"}:
                 new = grow_column(section, "square", settings.ranges, settings.limits)
@@ -1061,13 +1074,16 @@ class Workbench:
             continuous_vertical_bars=self.settings.continuous_bars,
             bottom_story_cover=self.settings.bottom_cover,
             check_top_level=self.settings.check_top_level,
-            check_foundation_level=self.settings.check_foundation_level)
+            check_foundation_level=self.settings.check_foundation_level,
+            base_moment=self.settings.base_moment)
         self.column_geometry = report.attrs.get("slenderness_geometry", {})
         self.foundation_columns = set(report.attrs.get("foundation_columns", []))
         # the columns designed for the analysis shear, and what Ve was worked out with
         self.no_capacity_shear = self.foundation_columns | set(report.attrs.get("top_columns", []))
         self.clear_heights = dict(report.attrs.get("clear_heights", {}))
         self.beam_moment_limits = dict(report.attrs.get("beam_moment_limits", {}))
+        # the joint shear ratio with each column's own size, where the sizes differ at a joint
+        self.joint_ratios = dict(report.attrs.get("joint_ratios", {}))
         return report
 
     def column_sizer(self):
@@ -1542,7 +1558,8 @@ def run_design_loop(bench: Workbench) -> dict:
             _, column_names = bench.members()
             sizer = bench.column_sizer() if settings.size_on_forces else None
             column_changes = column_actions(column_report, sections, bench.angles(column_names),
-                                            bench.above(), grown, settings, allow_shrink, sizer)
+                                            bench.above(), grown, settings, allow_shrink, sizer,
+                                            getattr(bench, "joint_ratios", None))
             stop_unhelped_column_growth(column_changes, sections, column_report,
                                         column_shear_ratios)
             actions.update(column_changes)
@@ -2139,7 +2156,7 @@ def run_design_cli() -> dict | None:
         return None
     _remember({"smrf": smrf, "gravity_combo": gravity, **beam_bars, **column_bars,
                "beam_earth_cover_stories": earth_stories, "check_top_level": levels[0],
-               "check_foundation_level": levels[1],
+               "check_foundation_level": levels[1], "base_moment": levels[2],
                # the beam answers, as `sdt beams` remembers them: a later `sdt beams`
                # on the designed model then offers the same choices
                "carrier_depth": carrier_depth,
@@ -2226,7 +2243,7 @@ def run_design_cli() -> dict | None:
         max_inner_columns=int(values["max_inner_columns"]),
         zone_factor=seismic_values["zone_factor"], ct=seismic_values["ct"],
         beam_earth_cover_stories=tuple(earth_stories), check_top_level=levels[0],
-        check_foundation_level=levels[1], inner_tie_style=tie_style,
+        check_foundation_level=levels[1], base_moment=levels[2], inner_tie_style=tie_style,
         section_scale=section_scale,
         deflection_roles=ready.deflection_roles, sources=sources,
         targets=targets, carrier_depth=carrier_depth,
@@ -2438,6 +2455,14 @@ def loop_summary(summary: dict, settings: LoopSettings, original: str, working: 
     if not settings.check_foundation_level:
         out.note("BCC, joint shear and Ve were not checked at the foundation level "
                  "(your choice).")
+    from design.concrete.columns.options import base_moment_note, ground_floor_text
+
+    ground = getattr(summary.get("columns"), "attrs", {}).get("ground_floor_columns")
+    if ground:
+        out.add("Ve at the ground floor", ground_floor_text(ground))
+    at_footing = base_moment_note(summary.get("columns"), settings.base_moment)
+    if at_footing:
+        out.note(at_footing)
     out.file("Working copy", working)
     out.file("Log (every iteration)", log_path)
     out.file("Outputs", folder)
@@ -2473,6 +2498,7 @@ def save_final_design(bench: Workbench, summary: dict, working: str, folder: str
         "beam_earth_cover_stories": list(settings.beam_earth_cover_stories),
         "check_top_level": settings.check_top_level,
         "check_foundation_level": settings.check_foundation_level,
+        "base_moment": settings.base_moment,
         "inner_tie_style": settings.inner_tie_style,
         "section_scale": settings.section_scale,
     })

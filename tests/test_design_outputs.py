@@ -278,7 +278,47 @@ def test_a_combination_without_a_joint_check_says_where_to_look():
 
 
 def test_no_seismic_design_asks_nothing_about_the_levels():
-    assert col_options.ask_capacity_check_levels(False) == (True, True)
+    assert col_options.ask_capacity_check_levels(False) == (True, True, None)
+
+
+def _ask_levels(monkeypatch, foundation, moments=(), last=None):
+    """The answers to the two questions and to the dialog of the moment, and what was offered."""
+    offered, warned, typed = {}, [], list(moments)
+
+    def choose(title, prompt, options, default_index=0):
+        offered[title] = options[default_index]
+        return options[0] if "Topmost" in title else foundation and options[foundation - 1]
+
+    def enter(title, prompt, labels, defaults=None):
+        offered[title] = defaults[labels[0]]
+        return None if not typed else {labels[0]: typed.pop(0)}
+
+    monkeypatch.setattr("utilities._gui_helpers.select_option", choose)
+    monkeypatch.setattr("utilities._gui_helpers.enter_values", enter)
+    monkeypatch.setattr("utilities._gui_helpers.show_warning",
+                        lambda text, title="": warned.append(text))
+    return col_options.ask_capacity_check_levels(True, last), offered, warned
+
+
+def test_the_foundation_level_can_take_a_moment_at_the_footing(monkeypatch):
+    assert _ask_levels(monkeypatch, 1)[0] == (True, True, None)
+    assert _ask_levels(monkeypatch, 2)[0] == (True, False, None)
+    assert _ask_levels(monkeypatch, 3, ["120"])[0] == (True, True, 120.0)
+    assert _ask_levels(monkeypatch, 3, ["0"])[0] == (True, True, 0.0)          # a true pin
+    levels, _, warned = _ask_levels(monkeypatch, 3, ["", "-5", "nan", "85.5"])
+    assert levels == (True, True, 85.5) and len(warned) == 3
+    assert _ask_levels(monkeypatch, None)[0] is None                          # closed
+    assert _ask_levels(monkeypatch, 3, [])[0] is None                         # closed at the moment
+
+
+def test_the_foundation_question_offers_the_last_answer_again(monkeypatch):
+    title = "Column Design - Foundation Level"
+    first, no, given = col_options.FOUNDATION_LEVEL_OPTIONS
+    assert _ask_levels(monkeypatch, 1, last={})[1][title] == first
+    assert _ask_levels(monkeypatch, 1, last={"base_moment": None})[1][title] == first
+    assert _ask_levels(monkeypatch, 1, last={"check_foundation_level": False})[1][title] == no
+    _, offered, _ = _ask_levels(monkeypatch, 3, ["90"], last={"base_moment": 90.0})
+    assert offered[title] == given and offered["Column Design - Moment at the Footing"] == "90"
 
 
 def test_a_slenderness_failure_asks_the_loop_for_a_larger_column():
@@ -460,6 +500,24 @@ def test_the_column_summary_says_when_only_bcc_and_joint_shear_are_left_out():
     assert "BCC and joint shear were not checked at the topmost level" in text
     assert "Ve was" in text
     assert list(TOP_LEVEL_OPTIONS.values()) == [True, False, TOP_JOINTS_ONLY]
+
+
+def test_the_summaries_state_the_moment_given_at_the_footing():
+    report = pd.DataFrame({"UniqueName": ["C1"], "Combo": ["U1"],
+                           "Column_Design_Status": ["PASS"]})
+    assert "footing" not in cw.column_summary(report, "sdt columns").text()
+    unused = cw.column_summary(report, "sdt columns", base_moment=80.0).text()
+    assert "moment given at the footing was not used" in unused
+    report.attrs["base_moments"] = {"C1": 80.0, "C2": 120.0}
+    text = " ".join(cw.column_summary(report, "sdt columns", base_moment=report.attrs[
+        "base_moments"]).text().split())
+    assert "at most 80 to 120 kN-m at the foot of 2 columns, as given" in text
+    assert "NSCP 418.7.6.1.1" in text and "your judgement" in text
+    settings = dl.LoopSettings(combos=["U1"], base_moment=80.0)
+    summary = {"status": "converged", "iterations": 1, "changes": [], "failing": [],
+               "beams": None, "columns": report, "drift": {"failed": [], "path": None}}
+    loop = " ".join(dl.loop_summary(summary, settings, "m.EDB", "w.EDB", "log", "out").text().split())
+    assert "Moment at the footing for Ve" in loop
 
 
 def test_the_beam_summary_groups_the_failing_beams_by_reason():

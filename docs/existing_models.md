@@ -23,7 +23,7 @@ Choose **Continue** or **Stop**. On a model that has everything, the dialog is n
 | Drift combinations named `DRIFT` / `WDRIFT` | In `sdt drift` and at the end of `sdt design`, you pick the seismic and wind combinations to check the drift on |
 | Member names | Members that still have their ETABS number: tag them now, design them with their numbers, or leave them out (see below) |
 | Section size ranges | `sdt design` shows every section family with a range to confirm or change. The dialog lists the sizes the model has now, and the range shown always holds them |
-| Seismic values Z, Ct, R | Read from the model's UBC 97 seismic patterns. Asked only when the model does not hold the value, or when the model's value differs from one saved earlier. Patterns with user defined Ca and Cv keep no zone factor in ETABS, so Z is asked once for such a model and saved |
+| Seismic values Z, Ct, R | Read from the model's UBC 97 seismic patterns. Asked only when the model does not hold the value, or when the model's value differs from one saved earlier. Patterns with user defined Ca and Cv keep no zone factor in ETABS, so Z is asked once for such a model and saved. A "Per Code" pattern on soil SE in zone 4 has a lower Ca than NSCP (0.36 Na for 0.44 Na): `sdt check` fails it and gives the values to type in (since v0.21.4) |
 
 Your answers are saved in `<model>.setup.json` under `"model"`, and offered again the next time (**Use these** or **Choose again**).
 

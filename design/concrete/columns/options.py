@@ -142,23 +142,32 @@ TOP_LEVEL_OPTIONS = {
 }
 
 
+BASE_MOMENT_GIVEN = "base moment"   # checked, with the moment at the footing given
+
 FOUNDATION_LEVEL_OPTIONS = {
     "Yes - check them (NSCP 418.7.3, 418.7.6, 418.8; ACI 18.7.3, 18.7.6, 18.8)": True,
     "No - leave them out; design these columns for the analysis shear": False,
+    "Yes, with a moment at the footing that you give, below the full Mpr (NSCP 418.7.6.1.1; "
+    "ACI 18.7.6.1.1)": BASE_MOMENT_GIVEN,
 }
+
+BASE_MOMENT_FIELD = "Moment at the footing (kN-m)"
 
 
 def ask_capacity_check_levels(is_smrf: bool, last: dict | None = None
-                              ) -> tuple[bool, bool] | None:
+                              ) -> tuple[bool | str, bool, float | None] | None:
     """Ask whether the capacity-design checks are run at the two levels where
     they usually fail for reasons of geometry.
 
-    Returns ``(check_top_level, check_foundation_level)``, or None when a
-    dialog is closed. ``check_top_level`` is True, False (BCC, joint shear and
-    Ve left out) or ``TOP_JOINTS_ONLY`` (BCC and joint shear left out, Ve kept). Without seismic design there is nothing to ask.
+    Returns ``(check_top_level, check_foundation_level, base_moment)``, or None
+    when a dialog is closed. ``check_top_level`` is True, False (BCC, joint
+    shear and Ve left out) or ``TOP_JOINTS_ONLY`` (BCC and joint shear left out,
+    Ve kept). ``base_moment`` is the largest moment (kN-m) a footing can hold at
+    the foot of its column, or None for the full Mpr of the column there.
+    Without seismic design there is nothing to ask.
     """
     if not is_smrf:
-        return True, True
+        return True, True, None
     from utilities._gui_helpers import select_option
 
     last = last or {}
@@ -179,9 +188,71 @@ def ask_capacity_check_levels(is_smrf: bool, last: dict | None = None
         "Run the BCC, joint shear and probable-moment shear (Ve) checks on the columns of the "
         "bottom-most story (foundation to ground level)? These columns are short, so "
         "Ve = sum of Mpr / clear height becomes very large and a larger section does not "
-        "help: the probable moment grows with the section.",
+        "help: the probable moment grows with the section. At a footing the full Mpr of the "
+        "column is taken.",
         list(FOUNDATION_LEVEL_OPTIONS),
-        default_index=0 if last.get("check_foundation_level", True) else 1)
+        default_index=1 if not last.get("check_foundation_level", True)
+        else 0 if last.get("base_moment") is None else 2)
     if chosen is None:
         return None
-    return top, FOUNDATION_LEVEL_OPTIONS[chosen]
+    foundation = FOUNDATION_LEVEL_OPTIONS[chosen]
+    if foundation != BASE_MOMENT_GIVEN:
+        return top, foundation, None
+    base_moment = ask_base_moment(last)
+    return None if base_moment is None else (top, True, base_moment)
+
+
+def ask_base_moment(last: dict | None = None) -> float | None:
+    """The largest moment (kN-m, 0 or more) a footing can hold at the foot of its
+    column; None when the dialog is closed."""
+    from utilities._gui_helpers import enter_values, show_warning
+
+    title = "Column Design - Moment at the Footing"
+    saved = (last or {}).get("base_moment")
+    defaults = {BASE_MOMENT_FIELD: "" if saved is None else f"{float(saved):g}"}
+    while True:
+        typed = enter_values(
+            title,
+            "The largest moment that any footing can hold at the foot of its column. The "
+            "probable moment there is then no more than this, in place of the full Mpr that "
+            "NSCP 418.7.6.1.1 (ACI 18.7.6.1.1) asks for: a lower value is your judgement, to be "
+            "stated in the criteria. 0 is a true pin.",
+            [BASE_MOMENT_FIELD], defaults)
+        if typed is None:
+            return None
+        try:
+            value = float(typed[BASE_MOMENT_FIELD])
+            if not 0.0 <= value < float("inf"):
+                raise ValueError
+            return value
+        except ValueError:
+            show_warning("The moment at the footing must be a number, 0 or more (kN-m).",
+                         title=title)
+            defaults = typed
+
+
+def base_moment_text(base_moments: dict[str, float]) -> str:
+    """How the reports state the moment given at the footings: ``{column: kN-m}``."""
+    values = sorted(set(base_moments.values()))
+    size = f"{values[0]:g}" if len(values) == 1 else f"{values[0]:g} to {values[-1]:g}"
+    count = f"{len(base_moments)} column{'s' if len(base_moments) > 1 else ''}"
+    return (f"at most {size} kN-m at the foot of {count}, as given, in place of the full Mpr "
+            "(NSCP 418.7.6.1.1; ACI 18.7.6.1.1)")
+
+
+def ground_floor_text(columns) -> str:
+    """How the reports state the columns that take their own Mpr at the ground floor."""
+    count = f"{len(columns)} column{'s' if len(columns) > 1 else ''}"
+    return (f"own Mpr at the lower end of {count}, not limited by the tie beams "
+            "(NSCP 418.7.6.1.1; ACI 18.7.6.1.1, R18.7.6.1.1)")
+
+
+def base_moment_note(report: pd.DataFrame | None, base_moment) -> str | None:
+    """The line of a run summary on the moment given at the footings; None without one."""
+    if base_moment is None or report is None:
+        return None
+    used = report.attrs.get("base_moments") or {}
+    if not used:
+        return ("The moment given at the footing was not used: no column stands on a support "
+                "without beams.")
+    return "Moment at the footing for Ve: " + base_moment_text(used) + ". This is your judgement."

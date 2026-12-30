@@ -936,8 +936,10 @@ def member_reports(beams, columns, smrf: bool, folder: str, figure_options: dict
     if columns is not None and len(columns):
         os.makedirs(os.path.join(folder, FIGURES), exist_ok=True)
         groups = list(columns.groupby("UniqueName", sort=False))
+        base_moments = columns.attrs.get("base_moments") or {}
+        ground = set(columns.attrs.get("ground_floor_columns") or ())
         for index, (name, rows) in enumerate(groups, start=1):
-            member = _column_calc_member(rows)
+            member = _column_calc_member(rows, base_moments.get(str(name)), str(name) in ground)
             if figure_options:
                 say(f"Report: interaction surface of column {index} of {len(groups)}")
                 relative = f"{FIGURES}/{re.sub(r'[^A-Za-z0-9_-]', '_', str(name))}.jpg"

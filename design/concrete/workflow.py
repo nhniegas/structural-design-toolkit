@@ -1241,7 +1241,7 @@ def run_columns() -> DesignStore | None:
     if not folder:
         return None
     _remember({**bars, "check_top_level": levels[0], "check_foundation_level": levels[1],
-               "section_scale": section_scale})
+               "base_moment": levels[2], "section_scale": section_scale})
 
     from utilities.form_window import ready_to_run
 
@@ -1251,11 +1251,12 @@ def run_columns() -> DesignStore | None:
             store.tables, store.beam_results, smrf, bars["dmain"], bars["dties"], bars["cover"],
             progress=window.update, continuous_vertical_bars=answers[0],
             bottom_story_cover=answers[1], check_top_level=levels[0],
-            check_foundation_level=levels[1])
+            check_foundation_level=levels[1], base_moment=levels[2])
         store.column_report, store.column_groups, store.joint_results = report, groups, joints
         store.inputs.update({"column_bars": bars, "continuous_bars": answers[0],
                              "bottom_cover": answers[1], "check_top_level": levels[0],
                              "check_foundation_level": levels[1],
+                             "base_moment": levels[2],
                              "column_dcr_targets": targets.to_saved()})
         store.save()
         window.update("Saving 1 of 3: the results workbook (.xlsx)")
@@ -1271,7 +1272,7 @@ def run_columns() -> DesignStore | None:
     from design.concrete.results_tables import column_results_report
 
     column_results_report(report).show()
-    summary = column_summary(report, "sdt columns", model_path, levels[0], levels[1])
+    summary = column_summary(report, "sdt columns", model_path, *levels)
     add_targets_to(summary, targets, (dcr_targets.COLUMN,))
     from etabs_api.workflows import model_inputs as mi
 
@@ -1301,8 +1302,10 @@ _COLUMN_FAILURES = (
 
 
 def column_summary(report: pd.DataFrame, command: str, model_path: str | None = None,
-                   check_top_level: bool = True, check_foundation_level: bool = True):
+                   check_top_level: bool = True, check_foundation_level: bool = True,
+                   base_moment: float | None = None):
     """The closing summary of a column design: counts and what fails, by check."""
+    from design.concrete.columns.options import base_moment_note, ground_floor_text
     from utilities.run_summary import RunSummary, listed
 
     summary = RunSummary(command, model_path)
@@ -1318,6 +1321,9 @@ def column_summary(report: pd.DataFrame, command: str, model_path: str | None = 
             "slender, moments magnified|FAIL", regex=True), "UniqueName"].astype(str).nunique()
         summary.add("Slender columns", f"{slender} (member effects, NSCP 406.6.4.5; ACI 6.6.4.5; sway effects "
                                        "from the ETABS P-delta analysis)")
+    if report.attrs.get("ground_floor_columns"):
+        summary.add("Ve at the ground floor",
+                    ground_floor_text(report.attrs["ground_floor_columns"]))
     if check_top_level is False:
         summary.note("BCC, joint shear and Ve were not checked at the topmost level "
                      "(your choice).")
@@ -1327,6 +1333,9 @@ def column_summary(report: pd.DataFrame, command: str, model_path: str | None = 
     if not check_foundation_level:
         summary.note("BCC, joint shear and the probable-moment shear Ve were not checked at "
                      "the foundation level (your choice): those columns use the analysis shear.")
+    at_footing = base_moment_note(report, base_moment)
+    if at_footing:
+        summary.note(at_footing)
     seen: dict[str, set[str]] = {}
     for label, column, text in _COLUMN_FAILURES:
         if column not in failing.columns:

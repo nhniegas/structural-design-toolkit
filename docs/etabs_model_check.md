@@ -21,7 +21,7 @@ Each line has a status:
 ETABS has no NSCP seismic code, so the model uses the UBC 97 auto-seismic patterns and the UBC 97 response spectrum function. NSCP 2015 Section 208 is UBC 97 with the same equations. The figure and table numbers in this section are the NSCP ones:
 
 - Figure 208-3 is the response spectrum.
-- Tables 208-4 to 208-8 hold Na, Nv, Ca and Cv. For Z 0.2 and 0.4 these are the same values as the UBC tables.
+- Tables 208-4 to 208-8 hold Na, Nv, Ca and Cv. For Z 0.2 and 0.4 these are the same values as the UBC tables, but for one: Ca of soil SE in zone 4 is 0.44 Na in NSCP Table 208-7 and 0.36 Na in UBC 97, which ETABS follows "Per Code". The toolkit takes the NSCP value (since v0.21.4).
 - Table 208-11A gives R, Ω0 and the height limits for concrete systems, Table 208-11B for steel systems (since v0.16.0).
 - f1 (NSCP 203.3.1): a live pattern loaded above 4.8 kPa that the seismic strength combinations factor at 0.5 is a warning, with the number of combinations (since v0.16.0).
 
@@ -45,7 +45,7 @@ Every story is included, those below the ground level too. A model set up before
 | Seismic | Story range: from the ground level (the story at elevation 0 when there is a footing level) or below it, up to the highest level with structure. A base below the ground level, such as the bottom of the foundation, is your choice: it is reported for you to confirm, not failed. Patterns that start above the ground level fail. A top story with no structure fails: the height hn, and with it the period cap, come out too long and the base shear too small | 208.5.2.3, 208.5.2.2 |
 | | Accidental eccentricity 0.05 | 208.5.1.3 |
 | | Z is 0.20 or 0.40 (only zones 2 and 4) | Table 208-3 |
-| | Ca and Cv against soil, zone, source type and distance; Na above 1.1; within 2 km of a fault | Tables 208-5 to 208-8, 208.4.4.3 |
+| | Ca and Cv against soil, zone, source type and distance; Na above 1.1; within 2 km of a fault. "Per Code" patterns on soil SE in zone 4 fail: ETABS takes 0.36 Na for Ca there; the message gives the Ca and Cv to type in. So does a model with that Ca typed in, as `sdt setup` did before v0.21.4. The base shear and Ev of such a model are held against the Ca of NSCP too | Tables 208-5 to 208-8, 208.4.4.3 |
 | | I is 1.0, 1.25 or 1.5 | Table 208-1 |
 | | The seismic system: the one saved by `sdt setup`, or, when the model has none and the R of its patterns can be more than one system, the one you pick when the check asks (saved with the model). It must have the R of the patterns and be permitted in the zone (for example IMRF, OMRF, and dual systems with ordinary walls are not permitted in zone 4); the height hn must be within its limit (50 m for bearing walls of special walls, for shear wall-frame interaction and for dual systems with intermediate frames; 75 m for building frames with special walls; 10 m for precast walls and cantilevered columns). A model with no walls can only be a frame system (moment frames, cantilevered columns), so R 8.5 is then the special moment frame without asking. An R with more than one system and none named is a warning listing them | Table 208-11A |
 | | Ct is 0.035, 0.030 or 0.020 in ft units (0.0853, 0.0731, 0.0488 in m) | 208.5.2.2 Eq. 208-12 |

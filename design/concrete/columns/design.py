@@ -35,6 +35,7 @@ from design.concrete.columns.tables import (
     _require_columns,
     _section_bending_angle,
     _story_order_from_stacks,
+    ground_floor_columns,
     _to_compression_positive,
 )
 from design.concrete.columns.layouts import (
@@ -102,6 +103,7 @@ def design_columns(
     slenderness: bool = True,
     check_top_level: bool = True,
     check_foundation_level: bool = True,
+    base_moment: float | dict[str, float] | None = None,
 ) -> tuple[pd.DataFrame, list, pd.DataFrame]:
     """Design every column and run the SMRF checks.
 
@@ -119,6 +121,16 @@ def design_columns(
     bottom-most story columns, whose shear is then designed for the analysis
     shear instead of the probable-moment shear Ve. Both are asked by
     ``sdt columns``; what is left out is stated in the report.
+
+    ``base_moment`` is the largest moment, kN-m, that the footing can hold under
+    a column (one number, or ``{column: number}``): the probable moment at the
+    foot of the column, for Ve, is then no more than that. Without it, and at a
+    column with no value, the foot takes the full Mpr of the column. The columns
+    it was used on are in ``report.attrs["base_moments"]``.
+
+    Ve of a column that starts at the ground floor takes its own Mpr there, not
+    what the tie beams deliver (``ground_floor_columns``; those columns are in
+    ``report.attrs["ground_floor_columns"]``).
 
     ``tables`` holds FRAME DATA, CONNECTIVITY and FACTORED LOADS, and for SMRF
     LOCAL AXES and POINTS (the column orientation). ``beam_design`` is the beam
@@ -907,6 +919,56 @@ def design_columns(
                 limits = beam_moment_limits.setdefault(member, {})
                 limits[key] = max(limits.get(key, 0.0), share)
 
+    # NSCP 418.7.6.1.1 (ACI 18.7.6.1.1) asks for the largest forces that can be generated at
+    # the ends of the column. At a footing that is the Mpr of the column, unless the footing
+    # turns before it: the engineer gives that moment (0 for a true pin).
+    base_moments: dict[str, float] = {}
+    footings: set[str] | None = None
+    if is_smrf:
+        from design.concrete.columns.slenderness import supports_from_table
+
+        restraints = tables.get("SUPPORTS")
+        supports = supports_from_table(
+            restraints if isinstance(restraints, pd.DataFrame) else None)
+        footings = None if supports is None else {_normalize_object_name(j) for j in supports}
+    if is_smrf and base_moment is not None:
+        given = base_moment.values() if isinstance(base_moment, dict) else [base_moment]
+        if any(value is not None and not 0.0 <= float(value) < math.inf for value in given):
+            raise ValueError("The moment at the footing must be 0 or more, in kN-m.")
+        tops = {column_ends(member)[1] for member in column_candidates}
+        for member in column_candidates:
+            foot, _ = column_ends(member)
+            value = base_moment.get(member) if isinstance(base_moment, dict) else base_moment
+            if (value is None or foot in tops or foot in beam_depth_at_joint
+                    or (footings is not None and foot not in footings)):
+                continue            # not on a footing, or beams share its moment
+            end = "I" if _normalize_object_name(
+                connection_by_name.loc[member, "UniquePtI"]) == foot else "J"
+            limits = beam_moment_limits.setdefault(member, {})
+            limits["V2", end] = limits["V3", end] = base_moments[member] = float(value)
+
+    # The beams limit the end moment above the ground floor only (ACI 318M-14 R18.7.6.1.1).
+    # At the ground floor the footing and the short column on it add to what the tie beams
+    # give, so the first story columns take their own Mpr at the lower end.
+    ground_columns: list[str] = []
+    if is_smrf:
+        ground_columns = ground_floor_columns(
+            {str(member): column_ends(str(member)) for member, kind
+             in connection_by_name["DesignType"].items()        # also those not designed here
+             if str(kind).strip().casefold() == "column"},
+            {joint: float(xyz[2]) for joint, xyz in point_coordinates.items()},
+            beam_depth_at_joint, footings)
+        for member in ground_columns:
+            foot, _ = column_ends(member)
+            end = "I" if _normalize_object_name(
+                connection_by_name.loc[member, "UniquePtI"]) == foot else "J"
+            for axis in ("V2", "V3"):
+                beam_moment_limits.get(member, {}).pop((axis, end), None)
+        # those designed for the analysis shear do not use it
+        ground_columns = [member for member in ground_columns
+                          if member in column_candidates and member not in foundation_columns
+                          and member not in top_columns]
+
     output_rows: list[dict] = []
     force_check_rows: list[dict] = []
     shear_check_rows: list[dict] = []
@@ -1333,8 +1395,31 @@ def design_columns(
     report.attrs["clear_heights"] = dict(clear_heights)
     report.attrs["beam_moment_limits"] = {member: dict(limits) for member, limits
                                           in beam_moment_limits.items()}
+    report.attrs["base_moments"] = base_moments
+    report.attrs["ground_floor_columns"] = sorted(ground_columns)
+    report.attrs["joint_ratios"] = joint_ratios_of_columns(joint_results)
     report.attrs["skipped_joints"] = dict(skipped_joints)
     return report, report_groups, joint_results
+
+
+def joint_ratios_of_columns(joint_results: pd.DataFrame) -> dict[str, dict[tuple[str, str], float]]:
+    """Column -> {(end, axis): joint shear ratio with the size of that column alone}.
+
+    Where the columns above and below a joint differ in size, the report gives
+    both the ratio of the joint; the loop enlarges only the one that is too small.
+    """
+    ratios: dict[str, dict[tuple[str, str], float]] = {}
+    if joint_results.empty or "Column_Joint_Utilizations" not in joint_results.columns:
+        return ratios
+    for members, values in zip(joint_results["Column_End_Members"],
+                               joint_results["Column_Joint_Utilizations"]):
+        if not isinstance(values, tuple):
+            continue                # a joint that could not be checked
+        for entry, value in zip(str(members).split(", "), values):
+            member, end, axis = entry.rsplit(":", 2)
+            own = ratios.setdefault(member, {})
+            own[end, axis] = max(own.get((end, axis), 0.0), float(value))
+    return ratios
 
 
 def capacity_clear_height(joint_length: float, station_span: float,

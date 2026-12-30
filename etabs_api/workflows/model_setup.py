@@ -44,6 +44,7 @@ from etabs_api.core.helpers import as_list, return_code
 from etabs_api.workflows.load_combinations import DRIFT_SPECTRUM_CASES as lc_drift_cases
 from etabs_api.workflows.load_combinations import Combination, build_combinations
 from etabs_api.workflows.ubc97 import (
+    other_ca_of_ubc,
     response_spectrum_scale,
     seismic_coefficients,
     vertical_effect_factor,
@@ -873,8 +874,9 @@ def keep_per_code_coefficients(fields: list[str], rows: list[list[str]]) -> int:
     Writing the seismic table makes ETABS put the source distance of every
     "Per Code" pattern back to 15 km, which lowers Cv near a source. The
     rows are as read before the edit, so their distance is still the right
-    one; the coefficients worked out from it are written instead. Returns
-    the number of rows switched.
+    one; the coefficients worked out from it are written instead. They are
+    those ETABS had, but for Ca of soil SE in zone 4, where NSCP has another
+    value than UBC 97. Returns the number of rows switched.
     """
     needed = ("CoeffOpt", "SoilType", "Z", "SourceType", "SourceDist", "Ca", "Cv")
     if any(name not in fields for name in needed):
@@ -893,6 +895,23 @@ def keep_per_code_coefficients(fields: list[str], rows: list[list[str]]) -> int:
         row[at["Ca"]], row[at["Cv"]] = f"{ca:.6g}", f"{cv:.6g}"
         switched += 1
     return switched
+
+
+def per_code_on_other_ca(fields: list[str], rows: list[list[str]]) -> tuple[str, float] | None:
+    """(soil, Ca of UBC 97) of the first "Per Code" row on a site where NSCP has another Ca."""
+    if any(name not in fields for name in ("CoeffOpt", "SoilType", "Z")):
+        return None
+    option, soil, zone = (fields.index(name) for name in ("CoeffOpt", "SoilType", "Z"))
+    for row in rows:
+        if row[option] != "Per Code":
+            continue
+        try:
+            ubc_ca = other_ca_of_ubc(float(row[zone]), row[soil])
+        except ValueError:
+            continue
+        if ubc_ca is not None:
+            return row[soil], ubc_ca
+    return None
 
 
 def set_lateral_story_range(model, log: SetupLog) -> bool:
@@ -922,6 +941,7 @@ def set_lateral_story_range(model, log: SetupLog) -> bool:
                 edits += 1
         if not edits:
             continue
+        soft = per_code_on_other_ca(fields, rows) if key == SEISMIC_TABLE else None
         kept = keep_per_code_coefficients(fields, rows) if key == SEISMIC_TABLE else 0
         flat = [value for row in rows for value in row]
         if not log.check(tables.SetTableForEditingArray(key, 0, fields, len(rows), flat),
@@ -933,7 +953,10 @@ def set_lateral_story_range(model, log: SetupLog) -> bool:
             continue
         log.done("lateral patterns on the story range", edits)
         if kept:
-            log.done("seismic patterns now on user-defined Ca and Cv (same values)", kept)
+            log.done("seismic patterns now on user-defined Ca and Cv" + (
+                " (same values)" if soft is None else ""), kept)
+        if soft is not None:
+            log.notes.append(other_ca_note(*soft))
         changed = True
     return changed
 
@@ -1059,6 +1082,14 @@ def per_code_seismic_text(text: str, settings: dict) -> tuple[str, int]:
     return "\n".join(lines) + "\n", changed
 
 
+def other_ca_note(soil_type: str, ubc_ca: float) -> str:
+    """Why the seismic patterns of a soil are "User Defined" and not "Per Code"."""
+    nscp_ca = seismic_coefficients(NSCP.seismic.zone4_factor, soil_type, "C", 15.0)[0]  # Na = 1
+    return (f"Soil {str(soil_type).strip().upper()} in zone 4: the seismic patterns are \"User "
+            f"Defined\" with the Ca and Cv of NSCP. \"Per Code\", ETABS takes Ca = {ubc_ca:g} Na "
+            f"(UBC 97) where NSCP Table 208-7 has {nscp_ca:g} Na.")
+
+
 def make_seismic_per_code(model, path: str, settings: dict, log: SetupLog) -> bool:
     """Switch the seismic patterns to "per code" by reloading the model from its text file.
 
@@ -1071,8 +1102,14 @@ def make_seismic_per_code(model, path: str, settings: dict, log: SetupLog) -> bo
     Reloading from text gives every object a new unique name, so it is only
     done on a model without frames (a new blank model): on any other model the
     frame tags would be lost. Such models keep the user-defined Ca and Cv,
-    which give ETABS the same coefficients.
+    which give ETABS the same coefficients. So does soil SE in zone 4, where
+    "Per Code" would give the Ca of UBC 97 and not that of NSCP.
     """
+    s = settings["seismic"]
+    ubc_ca = other_ca_of_ubc(s["zone_factor"], s["soil_type"])
+    if ubc_ca is not None:
+        log.notes.append(other_ca_note(s["soil_type"], ubc_ca))
+        return False
     frames = int(model.FrameObj.Count())
     if frames:
         log.problems.append(f"per-code seismic skipped: the model has {frames} frames and a "

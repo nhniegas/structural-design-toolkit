@@ -1908,3 +1908,251 @@ def test_every_section_of_the_schedule_is_drawn_at_one_scale(tmp_path):
             widths.append(round(max(xs) - min(xs), 6))
     assert sorted(widths) == [20.0, 40.0]
     assert any("1:20" in e.dxf.text for e in doc.modelspace() if e.dxftype() == "TEXT")
+
+
+# --------------------------------------------------------------------------
+# A JOINT NAMES EVERY CHECK IT FAILS, AND TAKES THE SMALLER COLUMN
+# --------------------------------------------------------------------------
+def _joint_of(change=None, **more):
+    model = build_joint_model(beam_width=400.0, **more)
+    if change:
+        change(model)
+    return col_joints._evaluate_smrf_joints(**model).iloc[0]
+
+
+def _column_side(name, side):
+    def change(model):
+        rows = model["frame_data"]["UniqueName"] == name
+        model["frame_data"].loc[rows, ["Width", "Depth"]] = side
+    return change
+
+
+def test_a_narrow_column_does_not_hide_the_joint_shear():
+    """28 mm bars through a 500 mm column fail 20 db (560 mm); nine of them also fail the shear."""
+    row = _joint_of(lambda m: m.update(beam_design=m["beam_design"].assign(dm=28.0)),
+                    beam_top_bars=9, beam_bottom_bars=9)
+    assert row["Joint_Shear_Demand_kN"] > row["phi_Vn_kN"]
+    assert "joint shear above its strength" in row["Joint_Shear_Check"]
+    assert "column side 500 mm < 20 x 28 mm" in row["Joint_Shear_Check"]
+
+
+@pytest.mark.parametrize("smaller, larger", [("C1", "C2"), ("C2", "C1")])
+def test_the_smaller_column_sizes_the_joint_wherever_it_stands(smaller, larger):
+    """400 x 400 on one side of the joint, 500 x 500 on the other: Aj = 400 x 400 both ways,
+    and the message names the column to enlarge."""
+    row = _joint_of(_column_side(smaller, 400.0))
+    assert row["Joint_Area_mm2"] == pytest.approx(400 * 400)
+    assert row["Joint_Sized_By"] == smaller
+    assert (f"column side 400 mm of column {smaller} < 20 x 25 mm beam bar"
+            in row["Joint_Shear_Check"])
+    assert f"above its strength with the size of column {smaller} (NSCP 418.8.4" in \
+        row["Joint_Shear_Check"]
+    # the larger column has its own ratio: Aj 500 x 500 against 400 x 400, and 500 mm is 20 db
+    own = dict(zip(row["Columns_At_Joint"].split(", "), row["Column_Joint_Utilizations"]))
+    assert own[smaller] == pytest.approx(row["Joint_Shear_Utilization"])
+    assert own[larger] == pytest.approx(own[smaller] * 400 ** 2 / 500 ** 2)
+
+
+def test_a_joint_between_equal_columns_names_none():
+    row = _joint_of(beam_top_bars=9, beam_bottom_bars=9)
+    assert "joint shear above its strength (NSCP 418.8.4; ACI 18.8.4)" in row["Joint_Shear_Check"]
+    assert "of column" not in row["Joint_Shear_Check"]
+    assert len(set(row["Column_Joint_Utilizations"])) == 1
+
+
+@pytest.mark.parametrize("beam, upper, governs, coefficient, side", [
+    (450.0, 600.0, "C2", 1.2, 600.0),   # 450 >= 3/4 x 600: 1.2 x 600^2 = 432,000 < 1.0 x 700^2
+    (450.0, 650.0, "C2", 1.0, 650.0),   # 450 < 3/4 x 650 = 487.5: 1.0 x 650^2 = 422,500
+    (500.0, 660.0, "C1", 1.0, 700.0),   # 500 >= 3/4 x 660: 1.2 x 660^2 = 522,720 > 1.0 x 700^2
+])
+def test_each_column_is_confined_by_the_beams_by_its_own_width(beam, upper, governs, coefficient,
+                                                               side):
+    """HAND CALC, NSCP Table 418.8.4.1: beams on two opposite faces give 1.2 when they are at
+    least 3/4 of the joint width, 1.0 when not. C1 below is 700 mm (3/4: 525 mm, not confined,
+    1.0 x 700^2 = 490,000); the column that gives the least of the two governs."""
+    model = build_joint_model(beam_width=beam)
+    _column_side("C1", 700.0)(model)
+    _column_side("C2", upper)(model)
+    row = col_joints._evaluate_smrf_joints(**model).iloc[0]
+    assert row["Joint_Sized_By"] == governs
+    assert row["Nominal_Joint_Shear_Coefficient"] == pytest.approx(coefficient)
+    assert row["phi_Vn_kN"] == pytest.approx(
+        0.85 * coefficient * math.sqrt(28.0) * side ** 2 / 1000.0)
+
+
+def test_the_joint_of_a_round_column_is_a_square_of_equal_area():
+    """ACI 318M-14 R18.8.4: Aj is never more than the area of the column."""
+    def round_columns(model):
+        rows = model["frame_data"]["UniqueName"].isin(["C1", "C2"])
+        model["frame_data"].loc[rows, "Diameter"] = 500.0
+    row = _joint_of(round_columns)
+    assert row["Joint_Area_mm2"] == pytest.approx(math.pi * 500 ** 2 / 4)
+
+
+@pytest.mark.parametrize("angle", [0.0, 30.0, 45.0, 90.0])
+def test_the_joint_of_a_turned_column_is_no_larger_than_the_column(angle):
+    row = _joint_of(lambda m: m.update(frame_angles={"C1": angle, "C2": angle}))
+    assert row["Joint_Area_mm2"] == pytest.approx(500 * 500)
+
+
+# --------------------------------------------------------------------------
+# THE MOMENT AT THE FOOT OF A COLUMN ON A FOOTING (NSCP 418.7.6.1.1)
+# --------------------------------------------------------------------------
+def _on_a_footing(supports=None, **options):
+    """C1 stands on the footing P0 and C2 on C1, with the beams at P1 between them."""
+    model = build_joint_model()
+    frame = model["frame_data"].copy()
+    frame["Story"] = ["GF", "2F", "2F", "2F"]
+    loads = model["factored_loads"].copy()
+    loads["P"] = -loads["P"]                     # ETABS: compression negative
+    points = pd.DataFrame([{"UniqueName": name, "X": xyz[0], "Y": xyz[1], "Z": xyz[2]}
+                           for name, xyz in model["point_coordinates"].items()])
+    tables = {
+        "FRAME DATA": frame, "CONNECTIVITY": model["connectivity"], "FACTORED LOADS": loads,
+        "LOCAL AXES": pd.DataFrame({"UniqueName": ["C1", "C2"], "Angle": [0.0, 0.0]}),
+        "POINTS": points,
+    }
+    if supports is not None:
+        tables["SUPPORTS"] = pd.DataFrame(
+            [{"UniqueName": joint, **dict.fromkeys(("UX", "UY", "UZ"), "Yes"),
+              **dict.fromkeys(("RX", "RY", "RZ"), "No")} for joint in supports],
+            columns=["UniqueName", "UX", "UY", "UZ", "RX", "RY", "RZ"])
+    report, _, _ = col_design.design_columns(tables, model["beam_design"], True, 25.0, 10.0, 40.0,
+                                             **options)
+    return report
+
+
+def _ve(report, column):
+    """(Mpr at the bottom, Mpr at the top, lu, Ve) of the first row of a column."""
+    row = report[report["UniqueName"] == column].iloc[0]
+    return tuple(float(row[key]) for key in ("Mpr_Bottom_kNm", "Mpr_Top_kNm",
+                                             "Ve_Clear_Height_mm", "Probable_Ve_kN"))
+
+
+def test_the_foot_of_a_column_takes_its_full_mpr_unless_the_footing_moment_is_given():
+    full = _on_a_footing()
+    bottom, top, clear, ve = _ve(full, "C1")
+    # the beams of P1 run along X only: about the other axis both ends have the full Mpr
+    assert bottom == pytest.approx(top) and bottom > 100.0
+    assert ve == pytest.approx((bottom + top) * 1000.0 / clear)
+    assert full.attrs["base_moments"] == {}
+    for given in (100.0, {"C1": 100.0}):
+        limited = _on_a_footing(base_moment=given)
+        assert _ve(limited, "C1") == pytest.approx((100.0, top, clear, (100.0 + top) * 1000.0 / clear))
+        assert limited.attrs["base_moments"] == {"C1": 100.0}
+        assert _ve(limited, "C2") == pytest.approx(_ve(full, "C2"))       # it stands on C1
+    # a true pin; and a footing stronger than the column, whose own Mpr then stays
+    assert _ve(_on_a_footing(base_moment=0.0), "C1")[0] == 0.0
+    assert _ve(_on_a_footing(base_moment=1.0e6), "C1") == pytest.approx((bottom, top, clear, ve))
+    # the sizing of the loop reads the same limit
+    assert limited.attrs["beam_moment_limits"]["C1"]["V2", "I"] == 100.0
+
+
+def test_the_footing_moment_is_used_on_supports_only():
+    """Where the restraints were read, a column that ends on none of them stands on
+    something else (a transfer slab): it keeps its full Mpr."""
+    full = _on_a_footing()
+    assert _on_a_footing(supports=["P0"], base_moment=50.0).attrs["base_moments"] == {"C1": 50.0}
+    elsewhere = _on_a_footing(supports=["P9"], base_moment=50.0)
+    assert elsewhere.attrs["base_moments"] == {}
+    assert _ve(elsewhere, "C1")[0] == pytest.approx(_ve(full, "C1")[0])
+
+
+@pytest.mark.parametrize("wrong", [-1.0, math.inf, {"C1": -5.0}])
+def test_a_footing_moment_below_zero_is_refused(wrong):
+    with pytest.raises(ValueError, match="moment at the footing"):
+        _on_a_footing(base_moment=wrong)
+
+
+def test_the_reports_say_that_the_footing_moment_was_given(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(col_calculations, "build_column_calc_report",
+                        lambda report, path, information, options: seen.update(information) or path)
+    limited = _on_a_footing(base_moment=100.0)
+    col_calculations.export_column_pdf(limited, str(tmp_path / "c.pdf"), True, 25.0, 10.0, 40.0)
+    assert "at most 100 kN-m at the foot of 1 column, as given" in seen["Moment at the footing for Ve"]
+    seen.clear()
+    col_calculations.export_column_pdf(_on_a_footing(), str(tmp_path / "c.pdf"), True, 25.0, 10.0,
+                                       40.0)
+    assert "Moment at the footing for Ve" not in seen
+    rows = limited[limited["UniqueName"] == "C1"]
+    notes = [table.note for table in col_calculations._column_calc_member(rows, 100.0).tables
+             if table.title.startswith("Column shear")]
+    assert "at most 100 kN-m, as given" in notes[0]
+
+
+# --------------------------------------------------------------------------
+# THE COLUMN AT THE GROUND FLOOR (NSCP 418.7.6.1.1, ACI 318M-14 R18.7.6.1.1)
+# --------------------------------------------------------------------------
+def _on_a_stub(foot=2000.0, ground=3000.0, shift=-3000.0, supports=("P0",), **options):
+    """As ``_on_a_footing``, the footing at ``foot`` and everything moved by ``shift``:
+    C1 is the short column between the footing and the tie beams, C2 the first story."""
+    model = build_joint_model()
+
+    def moved():
+        points = {}
+        for name, xyz in model["point_coordinates"].items():
+            z = foot if name == "P0" else ground if xyz[2] == 3000.0 else xyz[2]
+            points[name] = np.array([xyz[0], xyz[1], z + shift])
+        return {**model, "point_coordinates": points}
+
+    changed = moved()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(globals(), "build_joint_model", lambda *a, **k: changed)
+        return _on_a_footing(supports=None if supports is None else list(supports), **options)
+
+
+@pytest.mark.parametrize("model", [
+    dict(),                                                  # base at -1000, tie beams at 0
+    dict(ground=3300.0),                                     # the ground floor 0.3 m above 0
+    dict(shift=0.0, foot=1500.0),                            # no level 0: the lower column is 1.5 m
+    dict(foot=0.0),                                          # a basement 3 m high under elevation 0
+    dict(supports=None),                                     # the supports were not read
+    dict(shift=0.0, foot=0.0, supports=("P0", "P1")),        # tie beams at a joint on a support
+])
+def test_a_first_story_column_takes_its_own_mpr_at_the_ground_floor(model):
+    report = _on_a_stub(**model)
+    limits = report.attrs["beam_moment_limits"]
+    assert report.attrs["ground_floor_columns"] == ["C2"]
+    assert not any(end == "I" for _, end in limits.get("C2", {}))
+    assert ("V2", "J") in limits["C1"]                       # the short column below keeps the limit
+
+
+@pytest.mark.parametrize("model", [
+    dict(shift=0.0, foot=0.0),                               # C1 is a story, 3 m on its footing
+    dict(shift=0.0, foot=1500.0, supports=("P9",)),          # C1 stands on no support
+])
+def test_the_upper_floors_keep_the_limit_by_the_beams(model):
+    report = _on_a_stub(**model)
+    assert report.attrs["ground_floor_columns"] == []
+    assert ("V2", "I") in report.attrs["beam_moment_limits"]["C2"]
+
+
+def test_only_the_lower_end_of_the_first_story_column_changes():
+    """The beams run along X, so they limit one direction: V2 of these columns."""
+    ground, floor = _on_a_stub(), _on_a_stub(foot=0.0, shift=0.0)
+    before, now = (r.attrs["beam_moment_limits"] for r in (floor, ground))
+    assert set(before["C2"]) == {("V2", "I")} and now["C2"] == {}
+    assert now["C1"] == pytest.approx(before["C1"]) and set(now["C1"]) == {("V2", "J")}
+
+
+def test_the_foundation_level_left_out_does_not_change_the_first_story_column():
+    report = _on_a_stub(check_foundation_level=False)
+    assert report.attrs["ground_floor_columns"] == ["C2"]
+
+
+def test_the_reports_name_the_columns_at_the_ground_floor(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(col_calculations, "build_column_calc_report",
+                        lambda report, path, information, options: seen.update(information) or path)
+    report = _on_a_stub()
+    col_calculations.export_column_pdf(report, str(tmp_path / "c.pdf"), True, 25.0, 10.0, 40.0)
+    assert "own Mpr at the lower end of 1 column, not limited" in seen["Ve at the ground floor"]
+    rows = report[report["UniqueName"] == "C2"]
+    note = [table.note for table in col_calculations._column_calc_member(rows, None, True).tables
+            if table.title.startswith("Column shear")][0]
+    assert "At the bottom, the ground floor, it is the column's own" in note
+    from design.concrete.workflow import column_summary
+
+    text = " ".join(column_summary(report, "sdt columns").text().split())
+    assert "Ve at the ground floor own Mpr at the lower end of 1 column" in text

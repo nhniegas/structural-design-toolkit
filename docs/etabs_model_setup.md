@@ -126,13 +126,14 @@ A new blank model also has the default `Dead` and `Live` patterns of ETABS remov
 
 ## Seismic coefficients
 
-One set of seismic inputs is typed per project: zone factor, soil profile type, source type, distance, I and Ct, and the system is picked from NSCP Table 208-11A. R and Ω0 come from the system (since v0.7.0; R alone does not name a system: 5.5 is three of them), and the system is saved with the inputs for `sdt check`. Inputs saved before v0.7.0 hold only R: the first system with that R is taken, and the dialog shows it to confirm. Ca and Cv are worked out from them with the UBC 97 tables (`ubc97.py`) and used for the six seismic patterns, the response spectrum function and the vertical effect, so they cannot disagree.
+One set of seismic inputs is typed per project: zone factor, soil profile type, source type, distance, I and Ct, and the system is picked from NSCP Table 208-11A. R and Ω0 come from the system (since v0.7.0; R alone does not name a system: 5.5 is three of them), and the system is saved with the inputs for `sdt check`. Inputs saved before v0.7.0 hold only R: the first system with that R is taken, and the dialog shows it to confirm. Ca and Cv are worked out from them with NSCP Tables 208-4 to 208-8 (`ubc97.py`; the tables of UBC 97, but for Ca of soil SE in zone 4, 0.44 Na and not 0.36 Na, since v0.21.4) and used for the six seismic patterns, the response spectrum function and the vertical effect, so they cannot disagree.
 
 How the seismic patterns hold these inputs depends on the model:
 
 - **New blank model:** "Per Code" in ETABS, with the soil type, zone factor, source type and distance. ETABS only accepts the source distance through its model text file, so the new model is saved, its text file is edited and reopened, and the result is saved again. The saved model is then opened from its `.EDB`: ETABS does not analyse a model it still holds from a text file (the analysis stops at once, with no log).
 - **After `sdt grids`:** "User Defined" again. ETABS puts the source distance of a "Per Code" pattern back to 15 km whenever the seismic table is written, and `sdt grids` writes it to set the bottom and top story. So it writes the Ca and Cv of the pattern's own inputs instead of leaving "Per Code" with the wrong distance.
 - **Model that was already open:** "User Defined", with the Ca and Cv worked out here. The values are the same; the model is not reloaded from text.
+- **Soil SE in zone 4** (since v0.21.4): always "User Defined". "Per Code", ETABS takes the Ca of UBC 97 there, 0.36 Na, where NSCP Table 208-7 has 0.44 Na. The closing summary says so, also when `sdt grids` meets such a "Per Code" pattern and writes the NSCP value.
 
 The response spectrum scale factor set here is g I / R. `sdt analyze` then scales each spectrum case to the static base shear (90 % or 100 %, NSCP 208.5.3.5.4); see [Analysis](etabs_analysis.md).
 

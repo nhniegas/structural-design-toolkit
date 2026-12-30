@@ -425,3 +425,57 @@ def test_a_model_without_walls_can_only_be_a_frame_system():
     # an R of walls only, on a model with none
     alone = by_ref(mc.check_seismic(model([seismic_row("EQX", R=5.0)])), "Table 208-11A")
     assert alone[0].status == mc.WARN and "has no walls" in alone[0].text
+
+
+@pytest.mark.parametrize("soil, z, told", [("SE", 0.4, True), ("SD", 0.4, False), ("SE", 0.2, False)])
+def test_per_code_coefficients_on_soft_soil_are_refused(soil, z, told):
+    """ETABS "Per Code" takes 0.36 Na of UBC 97 for SE in zone 4; NSCP Table 208-7 prints 0.44 Na."""
+    findings = mc.check_seismic(model([seismic_row("EQX", SoilType=soil, Z=z, SourceDist=15)]))
+    refused = [f for f in findings if f.status == mc.FAIL and "0.44 Na" in f.text]
+    assert bool(refused) == told
+    # the one line says it all: ETABS will not "work out" the values of NSCP
+    said = [f for f in findings if "ETABS works them out" in f.text]
+    assert bool(said) == (not told)
+    if told:
+        assert 'with Ca 0.440 and Cv 0.960' in refused[0].text
+
+
+def test_soft_soil_per_code_is_told_once_after_the_analysis_too():
+    """0.36 Na of ETABS against 0.44 Na: one FAIL, not a second WARN on the same difference."""
+    d = model([seismic_row("EQX", SoilType="SE", Ca=0.36, Cv=0.96, SourceDist=15)])
+    d.analysed = True
+    findings = mc.check_seismic(d)
+    assert [f.status for f in findings if "0.44 Na" in f.text] == [mc.FAIL]
+    assert not [f for f in findings if "differ from NSCP" in f.text]
+
+
+@pytest.mark.parametrize("ca, used, dead, base_shear, vertical", [
+    (0.36, 2.5 * 0.36 / 8.5, 1.42, mc.FAIL, mc.OK),       # ETABS "Per Code": V too low, 1.2 + Ev of NSCP
+    (0.36, 2.5 * 0.36 / 8.5, 1.38, mc.FAIL, mc.WARN),     # and Ev worked out with the same Ca
+    (0.44, 2.5 * 0.44 / 8.5, 1.42, mc.OK, mc.OK),         # the values of NSCP
+])
+def test_base_shear_and_ev_on_soft_soil_take_the_ca_of_nscp(ca, used, dead, base_shear, vertical):
+    row = seismic_row("EQX", SoilType="SE", Ca=ca, Cv=0.96, SourceDist=15, Nv=1.0,
+                      TUsed=0.6, CoeffUsed=used, WeightUsed=1e6)
+    d = model([row], analysed=True)
+    found = [f for f in mc.check_seismic(d) if "V/W" in f.text and f.text.startswith("EQX:")]
+    assert [f.status for f in found] == [base_shear]
+    assert ("NSCP gives 0.1294" in found[0].text) == (base_shear == mc.FAIL)
+    combos = pd.DataFrame({"Name": ["ULS 107", None], "LoadName": ["DEAD", "EQX"], "SF": [dead, 1.0]})
+    assert [f.status for f in mc._check_vertical_effect(d, combos, ["ULS 107"])] == [vertical]
+
+
+@pytest.mark.parametrize("ca, cv, told", [
+    (0.36, 0.96, "Ca 0.440"),            # SE as UBC 97 has it, Na = Nv = 1
+    (0.37584, 1.23648, "Ca 0.459"),      # and near a source A at 8.9 km: 0.44 x 1.044
+    (0.44, 0.96, None), (0.45936, 1.23648, None),       # SE of NSCP
+    (0.44, 0.64, None), (0.36, 0.54, None),             # SD in zone 4; SD at Z 0.3
+    (0.36, 0.84, None), (0.5, 0.9, None)])              # SE at Z 0.3 of UBC; no site at all
+def test_the_ca_of_ubc_typed_in_for_soft_soil_is_found(ca, cv, told):
+    """sdt setup typed 0.36 Na for soil SE before v0.21.4, and ETABS keeps no soil with it."""
+    row = seismic_row("EQX", CoeffOpt="User Defined", Ca=ca, Cv=cv)
+    for name in ("SoilType", "Z", "SourceType", "SourceDist", "Na", "Nv"):
+        del row[name]
+    refused = [f for f in mc.check_seismic(model([row]))
+               if f.status == mc.FAIL and f.ref == "NSCP Table 208-7"]
+    assert [told in f.text for f in refused] == ([] if told is None else [True])

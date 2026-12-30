@@ -375,6 +375,98 @@ def _evaluate_smrf_joints(
                 point_coordinates[point_i], point_coordinates[point_j], angle)
         return axes_cache[member]
 
+    def column_sides(column: str, joint: str, along: np.ndarray
+                     ) -> tuple[float, float, float, float]:
+        """(depth along the beams, width across them, f'c, side that beam bars run through)
+        of a column at the joint, mm and MPa.
+
+        A round column, and one turned against the beams, counts as a square of the same
+        area: Aj is never more than the area of the column (ACI 318M-14 R18.8.4).
+        """
+        row = frame_data_row(column)
+        fc = _numeric(row["f'c"], "f'c", joint)
+        if pd.notna(row.get("Diameter")) and float(row.get("Diameter")) > 0:
+            side = float(row["Diameter"]) * math.sqrt(math.pi / 4.0)
+            return side, side, fc, side
+        width = _numeric(row["Width"], "Width", joint)
+        depth = _numeric(row["Depth"], "Depth", joint)
+        if column not in frame_angles:
+            raise ValueError(f"Local-axis angle is missing for column {column}.")
+        # Column depth lies along local 2 and width along local 3.
+        _, axis_2, axis_3 = member_axes(column, frame_angles[column])
+        along_2, along_3 = (abs(float(np.dot(along, axis))) for axis in (axis_2, axis_3))
+        nearest, other = (depth, width) if along_2 >= along_3 else (width, depth)
+        if max(along_2, along_3) >= math.cos(math.radians(1.0)):
+            return nearest, other, fc, nearest
+        side = math.sqrt(width * depth)
+        return side, side, fc, min(side, nearest)
+
+    def joint_strength(column: str, joint: str, group: list, transverse: list,
+                       beam_widths: dict[str, float]) -> dict:
+        """The joint strength phi Vn (kN) of one beam direction with the size of ``column``.
+
+        ``group`` holds the beams of the direction, ``transverse`` those across it.
+        """
+        depth, width, fc, bar_side = column_sides(column, joint, group[0][1])
+        # NSCP 418.8.4.3 (ACI 18.8.4.3): the overall column width, at most
+        # (a) the beam width plus the joint depth and (b) twice the smaller
+        # distance from the beam axis to a column side. The beam axis lies
+        # off the column centre by its insertion-point offset (0 when the
+        # model has none); the largest offset of the beams in line governs.
+        largest_offset = max(
+            (abs(float((beam_offsets or {}).get(item[0], 0.0))) for item in group),
+            default=0.0,
+        )
+        effective_width = min(
+            width,
+            max(beam_widths.values()) + depth,
+            max(width - 2.0 * largest_offset, 0.0),
+        )
+        # NSCP 418.8.4.2 (ACI 18.8.4.2): a face is confined by a beam only
+        # when the beam is at least 3/4 of the effective joint width, the
+        # beams in the frame direction as much as the transverse ones.
+        joint_cfg = CODE.column_seismic
+        least_width = joint_cfg.transverse_beam_width_fraction * effective_width
+        transverse_sides: set[int] = set()
+        for beam, direction, _, _ in transverse:
+            if beam not in beam_result_groups and beam not in design_by_name.index:
+                continue        # its geometry is missing: the check is blocked
+            beam_row = beam_geometry_row(beam)
+            beam_width = _numeric(beam_row["Width"], "Width", beam)
+            beam_depth = _numeric(
+                beam_row.get("Depth", beam_row.get("Height")), "Depth", beam)
+            _, _, outward, extension_length = get_end_info(
+                beam, joint, require_force_data=False)
+            if beam_width >= least_width and extension_length >= 0.5 * depth + beam_depth:
+                transverse_sides.add(1 if np.dot(outward[:2], direction[:2]) >= 0 else -1)
+        in_plane_sides = {
+            1 if item[3] > 0 else -1
+            for item in group
+            if beam_widths[item[0]] >= least_width - 1e-6
+        }
+        faces = len(in_plane_sides) + len(transverse_sides)
+        # Table 418.8.4.1: four faces 1.7; three faces or two opposite
+        # faces 1.2; other cases 1.0
+        coefficient = (
+            joint_cfg.joint_shear_coeff_4_faces
+            if faces >= 4
+            else (
+                joint_cfg.joint_shear_coeff_3_faces
+                if faces >= 3 or len(in_plane_sides) == 2 or len(transverse_sides) == 2
+                else joint_cfg.joint_shear_coeff_other
+            )
+        )
+        area = depth * effective_width
+        return {
+            "depth": depth,
+            "width": width,
+            "bar_side": bar_side,
+            "area": area,
+            "faces": faces,
+            "coefficient": coefficient,
+            "phi_vn_kN": CODE.strength.joint_shear * coefficient * math.sqrt(fc) * area / 1000.0,
+        }
+
     rows: list[dict] = []
     for joint, connected_beams in beams_at_point.items():
         connected_columns = list(dict.fromkeys(columns_at_point.get(joint, [])))
@@ -434,6 +526,7 @@ def _evaluate_smrf_joints(
             if USE_INTERACTION_SURFACE:
                 combo_names = _strong_column_hull_combos(
                     combo_names, connected_columns, joint, force_groups, get_end_info)
+            joint_strengths: dict[str, dict] | None = None   # the same for every combination
             for combo in combo_names:
                 missing_column_forces = sorted(
                     column
@@ -629,182 +722,115 @@ def _evaluate_smrf_joints(
                     if bcc_exempt:
                         b_c_check = BCC_EXEMPT_TEXT
 
-                    # Determine transverse-beam confinement and effective joint area.
-                    section_row = frame_data_row(connected_columns[0])
-                    is_circle = pd.notna(section_row.get("Diameter")) and float(
-                        section_row.get("Diameter")
-                    ) > 0
-                    col_w = (
-                        float(section_row["Diameter"])
-                        if is_circle
-                        else _numeric(section_row["Width"], "Width", joint)
-                    )
-                    col_d = (
-                        float(section_row["Diameter"])
-                        if is_circle
-                        else _numeric(section_row["Depth"], "Depth", joint)
-                    )
-                    if is_circle:
-                        joint_depth = joint_width = math.sqrt(col_w * col_d)
-                    else:
-                        column = connected_columns[0]
-                        if column not in frame_angles:
-                            raise ValueError(
-                                f"Local-axis angle is missing for column {column}."
-                            )
-                        _, column_axis_2, column_axis_3 = member_axes(
-                            column, frame_angles[column])
-                        # Column depth lies along local 2 and width along local 3.
-                        joint_depth = (
-                            abs(float(np.dot(representative, column_axis_2))) * col_d
-                            + abs(float(np.dot(representative, column_axis_3))) * col_w
-                        )
-                        joint_width = (
-                            abs(float(np.dot(moment_axis, column_axis_2))) * col_d
-                            + abs(float(np.dot(moment_axis, column_axis_3))) * col_w
-                        )
-                    largest_beam_width = max(
-                        beam_strengths[beam]["Beam_Width_mm"] for beam in members
-                    )
-                    # NSCP 418.8.4.3 (ACI 18.8.4.3): the overall column width, at most
-                    # (a) the beam width plus the joint depth and (b) twice the smaller
-                    # distance from the beam axis to a column side. The beam axis lies
-                    # off the column centre by its insertion-point offset (0 when the
-                    # model has none); the largest offset of the beams in line governs.
-                    largest_offset = max(
-                        (abs(float((beam_offsets or {}).get(beam, 0.0))) for beam in members),
-                        default=0.0,
-                    )
-                    effective_joint_width = min(
-                        joint_width,
-                        largest_beam_width + joint_depth,
-                        max(joint_width - 2.0 * largest_offset, 0.0),
-                    )
-                    aj = joint_depth * effective_joint_width
-                    adequate_transverse_sides: set[int] = set()
+                    # NSCP 418.8.4.3 says "the column" and is silent where its size changes at
+                    # the joint: the strength is worked out with each column there and the least
+                    # is taken (Moehle 2015, 9.6.3: the smaller depth), whichever of them the
+                    # tables list first.
                     missing_transverse_geometry = [
                         beam
                         for beam, _, _, _ in transverse_beams
                         if beam not in beam_result_groups
                         and beam not in design_by_name.index
                     ]
-                    for beam, direction, _, _ in transverse_beams:
-                        if beam in missing_transverse_geometry:
-                            continue
-                        beam_row = beam_geometry_row(beam)
-                        beam_width = _numeric(beam_row["Width"], "Width", beam)
-                        beam_depth = _numeric(
-                            beam_row.get("Depth", beam_row.get("Height")),
-                            "Depth",
-                            beam,
-                        )
-                        width_ok = (
-                            beam_width
-                            >= CODE.column_seismic.transverse_beam_width_fraction
-                            * effective_joint_width
-                        )
-                        _, _, _, extension_length = get_end_info(
-                            beam, joint, require_force_data=False
-                        )
-                        extension_ok = extension_length >= (
-                            0.5 * joint_depth + beam_depth
-                        )
-                        if width_ok and extension_ok:
-                            _, _, outward, _ = get_end_info(
-                                beam, joint, require_force_data=False
-                            )
-                            side_sign = (
-                                1
-                                if np.dot(outward[:2], direction[:2]) >= 0
-                                else -1
-                            )
-                            adequate_transverse_sides.add(side_sign)
-                    in_plane_sides = {
-                        1 if item[3] > 0 else -1 for item in group
-                    }
-                    in_plane_faces = min(len(in_plane_sides), 2)
-                    # NSCP 418.8.4.2 (ACI 18.8.4.2): a face is confined by a beam only
-                    # when the beam is at least 3/4 of the effective joint width, the
-                    # beams in the frame direction as much as the transverse ones.
-                    confined_in_plane_sides = {
-                        1 if item[3] > 0 else -1
-                        for item in group
-                        if beam_strengths[item[0]]["Beam_Width_mm"]
-                        >= CODE.column_seismic.transverse_beam_width_fraction
-                        * effective_joint_width - 1e-6
-                    }
-                    confined_in_plane = min(len(confined_in_plane_sides), 2)
-                    confined_transverse = min(len(adequate_transverse_sides), 2)
-                    face_count = confined_in_plane + confined_transverse
-                    joint_cfg = CODE.column_seismic
-                    # Table 418.8.4.1: four faces 1.7; three faces or two opposite
-                    # faces 1.2; other cases 1.0
-                    coefficient = (
-                        joint_cfg.joint_shear_coeff_4_faces
-                        if face_count >= 4
-                        else (
-                            joint_cfg.joint_shear_coeff_3_faces
-                            if face_count >= 3 or confined_in_plane == 2
-                            or confined_transverse == 2
-                            else joint_cfg.joint_shear_coeff_other
-                        )
+                    if joint_strengths is None:
+                        joint_strengths = {
+                            column: joint_strength(
+                                column, joint, group, transverse_beams,
+                                {beam: beam_strengths[beam]["Beam_Width_mm"]
+                                 for beam in members})
+                            for column in connected_columns
+                        }
+                    sizing_column = min(
+                        joint_strengths,
+                        key=lambda column: joint_strengths[column]["phi_vn_kN"],
                     )
-                    fc = _numeric(section_row["f'c"], "f'c", joint)
-                    phi_vn_kN = (
-                        CODE.strength.joint_shear * coefficient * math.sqrt(fc) * aj / 1000.0
-                    )
+                    sized = joint_strengths[sizing_column]
+                    several_sizes = len({
+                        (size["depth"], size["width"], size["phi_vn_kN"])
+                        for size in joint_strengths.values()
+                    }) > 1
+
+                    def of_column(column: str) -> str:
+                        """Names the column in a message where the columns differ in size."""
+                        return f" of column {column}" if several_sizes else ""
+
+                    phi_vn_kN = sized["phi_vn_kN"]
                     joint_shear_demand = abs(beam_tension - column_shear)
-                    shear_ratio = (
-                        joint_shear_demand / phi_vn_kN
-                        if phi_vn_kN > 0
-                        else math.inf
-                    )
+                    column_ratios = {
+                        column: (joint_shear_demand / size["phi_vn_kN"]
+                                 if size["phi_vn_kN"] > 0 else math.inf)
+                        for column, size in joint_strengths.items()
+                    }
+                    shear_ratio = column_ratios[sizing_column]
                     joint_target = dcr_targets.limit(dcr_targets.COLUMN,
                                                      dcr_targets.JOINT_SHEAR)
-                    joint_shear_check = (
-                        "PASS" if joint_shear_demand <= phi_vn_kN * joint_target
-                        else "FAIL: joint shear above its strength (NSCP 418.8.4; ACI 18.8.4)"
-                        if joint_shear_demand > phi_vn_kN
-                        else f"FAIL: joint shear above the target ratio {joint_target:g}"
-                    )
+                    joint_problems = []
+                    if joint_shear_demand > phi_vn_kN:
+                        size_of = f" with the size{of_column(sizing_column)}" if several_sizes else ""
+                        joint_problems.append(
+                            f"joint shear above its strength{size_of} (NSCP 418.8.4; ACI 18.8.4)")
+                    elif joint_shear_demand > phi_vn_kN * joint_target:
+                        joint_problems.append(
+                            f"joint shear above the target ratio {joint_target:g}")
                     # Joint dimensions (NSCP 418.8.2.3, 418.8.2.4): where the beam bars
                     # run through the joint (beams on both sides), the column side along
                     # them is at least 20 db; the joint is at least half the beam depth.
+                    joint_cfg = CODE.column_seismic
                     largest_bar = max(beam_strengths[beam]["Largest_Beam_Bar_mm"]
                                       for beam in members)
                     deepest_beam = max(beam_strengths[beam]["Beam_Depth_mm"]
                                        for beam in members)
-                    through_bars = in_plane_faces == 2
-                    dimension_ratio = max(
-                        (CODE.column_seismic.joint_bar_diameter_multiple * largest_bar
-                         / joint_depth) if through_bars else 0.0,
-                        deepest_beam / (CODE.column_seismic.joint_beam_depth_limit
-                                        * joint_depth),
-                    )
-                    dimension_problems = []
-                    if through_bars and joint_depth < (
-                            CODE.column_seismic.joint_bar_diameter_multiple * largest_bar - 1e-6):
-                        dimension_problems.append(
-                            f"NSCP 418.8.2.3 (ACI 18.8.2.3): column side {joint_depth:.0f} mm < 20 x "
-                            f"{largest_bar:g} mm beam bar")
-                    if deepest_beam > CODE.column_seismic.joint_beam_depth_limit * joint_depth + 1e-6:
-                        dimension_problems.append(
-                            f"NSCP 418.8.2.4 (ACI 18.8.2.4): joint depth {joint_depth:.0f} mm < half of the "
-                            f"{deepest_beam:.0f} mm beam")
-                    # NSCP 418.6.2.1(c) (ACI 18.6.2.1(c)): a beam is no wider than the
-                    # column (c2, across the beam) plus, on each side, the lesser of c2
-                    # and 0.75 c1 (c1, the column along the beam).
                     widest_beam = max(beam_strengths[beam]["Beam_Width_mm"] for beam in members)
-                    beam_width_limit = joint_width + 2.0 * min(joint_width, 0.75 * joint_depth)
-                    if widest_beam > beam_width_limit + 1e-6:
+                    through_bars = len({1 if item[3] > 0 else -1 for item in group}) == 2
+                    least_side = joint_cfg.joint_bar_diameter_multiple * largest_bar
+                    dimension_problems = []
+                    narrowest = min(joint_strengths,
+                                    key=lambda column: joint_strengths[column]["bar_side"])
+                    bar_side = joint_strengths[narrowest]["bar_side"]
+                    if through_bars and bar_side < least_side - 1e-6:
+                        dimension_problems.append(
+                            f"NSCP 418.8.2.3 (ACI 18.8.2.3): column side {bar_side:.0f} mm"
+                            f"{of_column(narrowest)} < 20 x {largest_bar:g} mm beam bar")
+                    if deepest_beam > joint_cfg.joint_beam_depth_limit * bar_side + 1e-6:
+                        dimension_problems.append(
+                            f"NSCP 418.8.2.4 (ACI 18.8.2.4): joint depth {bar_side:.0f} mm"
+                            f"{of_column(narrowest)} < half of the {deepest_beam:.0f} mm beam")
+                    # NSCP 418.6.2.1(c) (ACI 18.6.2.1(c)): a beam is no wider than the
+                    # supporting column (c2, across the beam) plus, on each side, the lesser
+                    # of c2 and 0.75 c1 (c1, the column along the beam).
+                    supporting = [column for column in connected_columns
+                                  if column not in above_columns] or connected_columns
+                    width_limits = {
+                        column: joint_strengths[column]["width"] + 2.0 * min(
+                            joint_strengths[column]["width"],
+                            0.75 * joint_strengths[column]["depth"])
+                        for column in supporting
+                    }
+                    support = min(width_limits, key=width_limits.get)
+                    if widest_beam > width_limits[support] + 1e-6:
                         dimension_problems.append(
                             f"NSCP 418.6.2.1(c) (ACI 18.6.2.1(c)): beam {widest_beam:.0f} mm wider "
-                            f"than c2 + 2 min(c2, 0.75 c1) = {beam_width_limit:.0f} mm")
-                        dimension_ratio = max(dimension_ratio, widest_beam / beam_width_limit)
+                            f"than {f'column {support}' if several_sizes else 'the column'} allows, "
+                            f"c2 + 2 min(c2, 0.75 c1) = {width_limits[support]:.0f} mm")
                     if dimension_problems:
-                        joint_shear_check = "FAIL: " + "; ".join(dimension_problems)
-                        # the loop grows the column side through the joint utilization
-                        shear_ratio = max(shear_ratio, dimension_ratio)
+                        # the loop grows the column side through the joint utilization, and only
+                        # of the columns whose own size fails
+                        for column, size in joint_strengths.items():
+                            dimension_ratio = max(
+                                least_side / size["bar_side"] if through_bars else 0.0,
+                                deepest_beam
+                                / (joint_cfg.joint_beam_depth_limit * size["bar_side"]),
+                                widest_beam / width_limits[column]
+                                if column in width_limits else 0.0,
+                            )
+                            if dimension_ratio > 1.0:
+                                column_ratios[column] = max(column_ratios[column],
+                                                            dimension_ratio)
+                        shear_ratio = max(column_ratios.values())
+                    # every check that fails is named: a narrow column must not hide the shear
+                    joint_problems += dimension_problems
+                    joint_shear_check = (
+                        "FAIL: " + "; ".join(joint_problems) if joint_problems else "PASS")
                     if missing_transverse_geometry:
                         joint_shear_check = (
                             "BLOCKED: transverse beam geometry missing for "
@@ -862,11 +888,13 @@ def _evaluate_smrf_joints(
                             "Beam_Tension_Force_kN": beam_tension,
                             "Capacity_Based_Column_Shear_kN": column_shear,
                             "Joint_Shear_Demand_kN": joint_shear_demand,
-                            "Joint_Area_mm2": aj,
-                            "Joint_Confined_Faces": face_count,
+                            "Joint_Area_mm2": sized["area"],
+                            "Joint_Confined_Faces": sized["faces"],
+                            "Joint_Sized_By": sizing_column,
+                            "Column_Joint_Utilizations": tuple(column_ratios.values()),
                             "Column_Continuity_Check": continuity_status,
                             "Column_Offset_Ratio": column_offset_ratio,
-                            "Nominal_Joint_Shear_Coefficient": coefficient,
+                            "Nominal_Joint_Shear_Coefficient": sized["coefficient"],
                             "phi_Vn_kN": phi_vn_kN,
                             "Joint_Shear_Utilization": shear_ratio,
                             "Joint_Shear_Check": joint_shear_check,

@@ -841,3 +841,34 @@ def test_wall_legs_grow_for_shear_flexure_and_boundary_width():
     assert actions == {} and largest == ["W1A GF", "W1B GF"]
     assert wall_section_name("SW_250_C04_G60", 300) == "SW_300_C04_G60"
     assert wall_section_name("Wall1", 300) == "Wall1_T300"
+
+
+def test_only_the_column_that_is_too_small_grows_for_a_joint():
+    """400 x 400 stands on 700 x 700 and the joint between them fails: the report gives both the
+    ratio of the joint, 1.3, but with the size of the lower column alone it is 0.42."""
+    report = pd.DataFrame(
+        column_rows("2-C1", End="I", Joint_Shear_Utilization_X=1.3)
+        + column_rows("GF-C1", End="J", Joint_Shear_Utilization_X=1.3))
+    sections = {"2-C1": cr(400, 400), "GF-C1": cr(700, 700)}
+    own = {"2-C1": {("I", "X"): 1.3}, "GF-C1": {("J", "X"): 0.42}}
+    above = {"GF-C1": "2-C1"}
+    actions = column_actions(report, sections, {}, above, set(), SETTINGS, allow_shrink=False,
+                             joint_ratios=own)
+    assert actions["2-C1"][0] == cr(500, 400) and "GF-C1" not in actions
+    # without the ratios, and where both are too small, both grow
+    both = column_actions(report, sections, {}, above, set(), SETTINGS, allow_shrink=False)
+    assert both["GF-C1"][0] == cr(800, 700)
+    own["GF-C1"]["J", "X"] = 1.05
+    assert "GF-C1" in column_actions(report, sections, {}, above, set(), SETTINGS,
+                                     allow_shrink=False, joint_ratios=own)
+
+
+def test_the_joint_ratio_of_each_column_is_kept_by_end_and_axis():
+    from design.concrete.columns.design import joint_ratios_of_columns
+
+    joints = pd.DataFrame({
+        "Column_End_Members": ["GF-C1:J:X, 2-C1:I:X", "GF-C1:J:X, 2-C1:I:X", "2-C1:J:Y"],
+        "Column_Joint_Utilizations": [(0.42, 1.3), (0.5, 1.1), None]})   # the last: blocked
+    assert joint_ratios_of_columns(joints) == {
+        "GF-C1": {("J", "X"): 0.5}, "2-C1": {("I", "X"): 1.3}}
+    assert joint_ratios_of_columns(pd.DataFrame()) == {}

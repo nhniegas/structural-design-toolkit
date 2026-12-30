@@ -7,6 +7,10 @@ import pandas as pd
 from design.criteria.code_config import CODE, AciCode
 from utilities._calc_report import number
 
+# how ground_floor_columns knows the ground floor, mm
+GROUND_TOLERANCE = 500.0     # from elevation 0
+SHORT_COLUMN = 2500.0        # joint to joint: a lower one under it is no story
+
 
 def _clean_table(frame: pd.DataFrame | None) -> pd.DataFrame:
     """A copy of a table with stripped column names (empty when None)."""
@@ -264,6 +268,46 @@ def _common_column_mark(unique_name: object) -> str:
     if not match:
         return text
     return f"{'P' if match.group(1) else ''}C{match.group(2)}".upper()
+
+
+def ground_floor_columns(
+    ends: dict[str, tuple[str, str]],
+    elevation: dict[str, float],
+    beam_joints,
+    footings=None,
+) -> list[str]:
+    """The columns that start at the ground floor, at a joint where beams frame in.
+
+    ``ends``: column -> (bottom joint, top joint). ``elevation``: joint -> Z, mm
+    (may be empty). ``footings``: the joints on a support, None when the supports
+    were not read. The ground floor is at a joint
+
+    * on a support, with the tie beams at the footings;
+    * within 0.5 m of elevation 0, when the model starts below it (the ground
+      level of ``sdt analyze``: a footing level or a basement under it);
+    * on top of a column that stands on a footing and is under 2.5 m high: too
+      low for a story, so the short column between a footing and its tie beams.
+    """
+    beam_joints = set(beam_joints)
+    tops = {top: bottom for bottom, top in ends.values()}
+    levels = [elevation[joint] for pair in ends.values() for joint in pair if joint in elevation]
+    zero_is_ground = bool(levels) and min(levels) < -0.5 and max(levels) > 0.5
+
+    def at_ground(joint: str) -> bool:
+        if footings is not None and joint in footings:
+            return True
+        if joint not in tops:
+            return False
+        z = elevation.get(joint)
+        if zero_is_ground and z is not None and abs(z) <= GROUND_TOLERANCE:
+            return True
+        foot = tops[joint]
+        if foot in tops or foot in beam_joints or (footings is not None and foot not in footings):
+            return False
+        return z is not None and foot in elevation and z - elevation[foot] < SHORT_COLUMN
+
+    return [member for member, (bottom, _) in ends.items()
+            if bottom in beam_joints and at_ground(bottom)]
 
 
 def _story_order_from_stacks(
